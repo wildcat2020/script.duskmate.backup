@@ -1,0 +1,242 @@
+"""Encrypted Duskmate Kodi migration transport.
+
+The Worker supplies a single-use object URL. Permanent cloud credentials never
+enter Kodi. Archive bytes are encrypted and authenticated before upload.
+"""
+import base64
+import hashlib
+import hmac
+import json
+import http.client
+import os
+import platform
+import shutil
+import ssl
+import struct
+import tempfile
+import urllib.parse
+import urllib.request
+import zipfile
+
+import xbmc
+import xbmcgui
+import xbmcvfs
+
+from .vendor import pyaes
+
+MAGIC = b"DMKB1"
+KDF_ROUNDS = 250000
+CHUNK = 1024 * 1024
+EXCLUDED_DIRS = {"temp", "cache", "packages"}
+MOVE_EXCLUDED_DIRS = EXCLUDED_DIRS | {"Thumbnails"}
+
+
+def _set_status(value):
+    xbmcgui.Window(10000).setProperty("Duskmate.Backup.Status", json.dumps(value, separators=(",", ":")))
+
+
+def _paths(mode):
+    home = xbmcvfs.translatePath("special://home/")
+    exclusions = EXCLUDED_DIRS if mode == "full" else MOVE_EXCLUDED_DIRS
+    return home, exclusions
+
+
+def _manifest(mode):
+    version = xbmc.getInfoLabel("System.BuildVersion") or "unknown"
+    major = 0
+    try:
+        major = int(version.split(".", 1)[0])
+    except (ValueError, IndexError):
+        pass
+    return {
+        "format": "duskmate-kodi-backup",
+        "schema": 1,
+        "mode": mode,
+        "kodi_version": version,
+        "kodi_major": major,
+        "platform": "android" if xbmc.getCondVisibility("System.Platform.Android") else platform.system().lower(),
+        "cpu_abi": platform.machine(),
+        "contains_secrets": True,
+        "excludes": sorted(_paths(mode)[1]),
+    }
+
+
+def _safe_archive(mode, destination):
+    root, exclusions = _paths(mode)
+    manifest = _manifest(mode)
+    with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as archive:
+        archive.writestr("duskmate-manifest.json", json.dumps(manifest, separators=(",", ":")))
+        for current, dirs, files in os.walk(root):
+            dirs[:] = [name for name in dirs if name not in exclusions]
+            for name in files:
+                source = os.path.join(current, name)
+                relative = os.path.relpath(source, root).replace("\\", "/")
+                if relative.startswith("../") or relative == "kodi.log" or relative.endswith(".log"):
+                    continue
+                try:
+                    archive.write(source, "payload/" + relative)
+                except (OSError, IOError):
+                    xbmc.log("script.duskmate.backup: skipped unreadable Kodi file", xbmc.LOGWARNING)
+    return manifest
+
+
+def _derive(passphrase, salt):
+    return hashlib.pbkdf2_hmac("sha256", passphrase, salt, KDF_ROUNDS, dklen=64)
+
+
+def _encrypt(source, destination, passphrase):
+    salt, iv = os.urandom(16), os.urandom(16)
+    material = _derive(passphrase, salt)
+    cipher = pyaes.AESModeOfOperationCTR(material[:32], counter=pyaes.Counter(int.from_bytes(iv, "big")))
+    header = MAGIC + struct.pack(">I", KDF_ROUNDS) + salt + iv
+    digest = hmac.new(material[32:], header, hashlib.sha256)
+    with open(source, "rb") as src, open(destination, "wb") as out:
+        out.write(header)
+        while True:
+            chunk = src.read(CHUNK)
+            if not chunk:
+                break
+            encrypted = cipher.encrypt(chunk)
+            digest.update(encrypted)
+            out.write(encrypted)
+        out.write(digest.digest())
+
+
+def _decrypt(source, destination, passphrase):
+    size = os.path.getsize(source)
+    header_size = len(MAGIC) + 4 + 16 + 16
+    if size <= header_size + 32:
+        raise ValueError("backup_invalid")
+    with open(source, "rb") as src:
+        header = src.read(header_size)
+        if not header.startswith(MAGIC):
+            raise ValueError("backup_invalid")
+        rounds = struct.unpack(">I", header[len(MAGIC):len(MAGIC) + 4])[0]
+        if rounds < 100000 or rounds > 1000000:
+            raise ValueError("backup_invalid")
+        salt = header[len(MAGIC) + 4:len(MAGIC) + 20]
+        iv = header[len(MAGIC) + 20:header_size]
+        material = hashlib.pbkdf2_hmac("sha256", passphrase, salt, rounds, dklen=64)
+        digest = hmac.new(material[32:], header, hashlib.sha256)
+        remaining = size - header_size - 32
+        cipher = pyaes.AESModeOfOperationCTR(material[:32], counter=pyaes.Counter(int.from_bytes(iv, "big")))
+        with open(destination, "wb") as out:
+            while remaining:
+                chunk = src.read(min(CHUNK, remaining))
+                if not chunk:
+                    raise ValueError("backup_invalid")
+                remaining -= len(chunk)
+                digest.update(chunk)
+                out.write(cipher.decrypt(chunk))
+            supplied = src.read(32)
+        if not hmac.compare_digest(digest.digest(), supplied):
+            os.remove(destination)
+            raise ValueError("backup_password_or_integrity")
+
+
+def _upload(url, path):
+    size = os.path.getsize(path)
+    sha = hashlib.sha256()
+    with open(path, "rb") as stream:
+        while True:
+            chunk = stream.read(CHUNK)
+            if not chunk:
+                break
+            sha.update(chunk)
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme != "https" or not parsed.hostname:
+        raise ValueError("backup_upload_url_invalid")
+    connection = http.client.HTTPSConnection(
+        parsed.hostname,
+        parsed.port,
+        timeout=120,
+        context=ssl.create_default_context(),
+    )
+    target = urllib.parse.urlunsplit(("", "", parsed.path, parsed.query, ""))
+    try:
+        connection.putrequest("PUT", target)
+        connection.putheader("Content-Type", "application/vnd.duskmate.kodi-backup")
+        connection.putheader("Content-Length", str(size))
+        connection.putheader("X-Duskmate-Sha256", sha.hexdigest())
+        connection.endheaders()
+        with open(path, "rb") as body:
+            while True:
+                chunk = body.read(CHUNK)
+                if not chunk:
+                    break
+                connection.send(chunk)
+        response = connection.getresponse()
+        response.read()
+        if response.status not in (200, 201):
+            raise IOError("backup_upload_failed")
+    finally:
+        connection.close()
+    return size, sha.hexdigest()
+
+
+def _download(url, destination):
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme != "https" or not parsed.hostname:
+        raise ValueError("backup_download_url_invalid")
+    with urllib.request.urlopen(url, timeout=120) as response, open(destination, "wb") as out:
+        shutil.copyfileobj(response, out, CHUNK)
+
+
+def _extract_checked(archive_path, expected_major=None):
+    root = xbmcvfs.translatePath("special://home/")
+    with zipfile.ZipFile(archive_path, "r") as archive:
+        manifest = json.loads(archive.read("duskmate-manifest.json").decode("utf-8"))
+        current = _manifest(manifest.get("mode", "move"))
+        if manifest.get("platform") != current.get("platform"):
+            raise ValueError("incompatible_platform")
+        if manifest.get("mode") == "full" and int(manifest.get("kodi_major") or 0) != int(current.get("kodi_major") or 0):
+            raise ValueError("incompatible_kodi_major")
+        for item in archive.infolist():
+            if not item.filename.startswith("payload/") or item.is_dir():
+                continue
+            relative = item.filename[len("payload/"):]
+            target = os.path.abspath(os.path.join(root, relative))
+            if not target.startswith(os.path.abspath(root) + os.sep):
+                raise ValueError("unsafe_archive_path")
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with archive.open(item) as src, open(target, "wb") as out:
+                shutil.copyfileobj(src, out, CHUNK)
+    return manifest
+
+
+def backup_cloud(upload_url, passphrase_b64, mode="move"):
+    mode = mode if mode in ("move", "full") else "move"
+    passphrase = base64.urlsafe_b64decode(passphrase_b64 + "===")
+    work = tempfile.mkdtemp(prefix="duskmate-backup-")
+    try:
+        archive = os.path.join(work, "kodi.zip")
+        encrypted = os.path.join(work, "kodi.dmkb")
+        manifest = _safe_archive(mode, archive)
+        _encrypt(archive, encrypted, passphrase)
+        size, digest = _upload(upload_url, encrypted)
+        _set_status({"state": "complete", "operation": "backup", "size_bytes": size, "sha256": digest, "manifest": manifest})
+    except Exception as error:
+        xbmc.log("script.duskmate.backup: cloud backup failed: %s" % type(error).__name__, xbmc.LOGERROR)
+        _set_status({"state": "failed", "operation": "backup", "code": str(error) if str(error) in ("backup_upload_failed",) else "backup_failed"})
+        raise
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def restore_cloud(download_url, passphrase_b64):
+    passphrase = base64.urlsafe_b64decode(passphrase_b64 + "===")
+    work = tempfile.mkdtemp(prefix="duskmate-restore-")
+    try:
+        encrypted = os.path.join(work, "kodi.dmkb")
+        archive = os.path.join(work, "kodi.zip")
+        _download(download_url, encrypted)
+        _decrypt(encrypted, archive, passphrase)
+        manifest = _extract_checked(archive)
+        _set_status({"state": "complete", "operation": "restore", "restart_required": True, "manifest": manifest})
+    except Exception as error:
+        code = str(error) if str(error) in {"backup_password_or_integrity", "incompatible_platform", "incompatible_kodi_major", "unsafe_archive_path"} else "restore_failed"
+        xbmc.log("script.duskmate.backup: cloud restore failed: %s" % type(error).__name__, xbmc.LOGERROR)
+        _set_status({"state": "failed", "operation": "restore", "code": code})
+        raise
+    finally:
+        shutil.rmtree(work, ignore_errors=True)

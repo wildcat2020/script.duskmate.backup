@@ -1,9 +1,12 @@
+import sys
+import urllib.parse
 import xbmcgui
 import xbmcvfs
 import resources.lib.utils as utils
 from resources.lib.backup import XbmcBackup
 from resources.lib.authorizers import DropboxAuthorizer
 from resources.lib.advanced_editor import AdvancedBackupEditor
+from resources.lib.duskmate_cloud import backup_cloud, restore_cloud
 
 # mode constants
 BACKUP = 0
@@ -42,9 +45,9 @@ def get_params():
             if('=' in args):
                 if(args.startswith('?')):
                     args = args[1:]  # legacy in case of url params
-                splitString = args.split('=')
-                utils.log(splitString[1])
-                param[splitString[0]] = splitString[1]
+                splitString = args.split('=', 1)
+                # Upload URLs and encryption material are deliberately never logged.
+                param[splitString[0]] = urllib.parse.unquote_plus(splitString[1])
     except:
         pass
 
@@ -54,6 +57,13 @@ def get_params():
 # the program mode
 mode = -1
 params = get_params()
+
+if params.get('action') == 'backup_cloud':
+    backup_cloud(params['upload_url'], params['key'], params.get('backup_mode', 'move'))
+    raise SystemExit(0)
+elif params.get('action') == 'restore_cloud':
+    restore_cloud(params['download_url'], params['key'])
+    raise SystemExit(0)
 
 if("mode" in params):
     if(params['mode'] == 'backup'):

@@ -1,0 +1,54 @@
+import os
+import sys
+import tempfile
+import types
+import unittest
+from pathlib import Path
+
+
+class _Window:
+    def setProperty(self, *_args): pass
+
+
+sys.modules.setdefault("xbmc", types.SimpleNamespace(
+    LOGWARNING=2, LOGERROR=4, log=lambda *_args: None,
+    getInfoLabel=lambda _name: "21.1", getCondVisibility=lambda _name: True,
+))
+sys.modules.setdefault("xbmcgui", types.SimpleNamespace(Window=lambda _id: _Window()))
+sys.modules.setdefault("xbmcvfs", types.SimpleNamespace(translatePath=lambda value: value))
+
+from resources.lib import duskmate_cloud
+
+
+class DuskmateCloudCryptoTest(unittest.TestCase):
+    def test_encrypted_archive_round_trip_and_wrong_password_fails_closed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = os.path.join(folder, "source.bin")
+            encrypted = os.path.join(folder, "backup.dmkb")
+            restored = os.path.join(folder, "restored.bin")
+            with open(source, "wb") as stream:
+                stream.write((b"Kodi settings and token material\0" * 8192))
+            duskmate_cloud._encrypt(source, encrypted, b"correct horse battery staple")
+            self.assertNotIn(b"Kodi settings", Path(encrypted).read_bytes())
+            duskmate_cloud._decrypt(encrypted, restored, b"correct horse battery staple")
+            self.assertEqual(Path(source).read_bytes(), Path(restored).read_bytes())
+            with self.assertRaisesRegex(ValueError, "backup_password_or_integrity"):
+                duskmate_cloud._decrypt(encrypted, restored, b"wrong password")
+
+    def test_move_mode_excludes_caches_but_keeps_addon_data(self):
+        self.assertIn("Thumbnails", duskmate_cloud.MOVE_EXCLUDED_DIRS)
+        self.assertIn("packages", duskmate_cloud.MOVE_EXCLUDED_DIRS)
+        self.assertNotIn("userdata", duskmate_cloud.MOVE_EXCLUDED_DIRS)
+
+    def test_cloud_transfer_urls_fail_closed_without_https(self):
+        with tempfile.TemporaryDirectory() as folder:
+            archive = os.path.join(folder, "backup.dmkb")
+            Path(archive).write_bytes(b"ciphertext")
+            with self.assertRaisesRegex(ValueError, "backup_upload_url_invalid"):
+                duskmate_cloud._upload("http://example.invalid/upload", archive)
+            with self.assertRaisesRegex(ValueError, "backup_download_url_invalid"):
+                duskmate_cloud._download("http://example.invalid/download", archive)
+
+
+if __name__ == "__main__":
+    unittest.main()
