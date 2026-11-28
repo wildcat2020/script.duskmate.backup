@@ -35,10 +35,12 @@ class DuskmateCloudCryptoTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "backup_password_or_integrity"):
                 duskmate_cloud._decrypt(encrypted, restored, b"wrong password")
 
-    def test_move_mode_excludes_caches_but_keeps_addon_data(self):
-        self.assertIn("Thumbnails", duskmate_cloud.MOVE_EXCLUDED_DIRS)
-        self.assertIn("packages", duskmate_cloud.MOVE_EXCLUDED_DIRS)
-        self.assertNotIn("userdata", duskmate_cloud.MOVE_EXCLUDED_DIRS)
+    def test_every_mode_excludes_rebuildable_caches_but_keeps_addon_data(self):
+        for mode in ("move", "full"):
+            _home, exclusions = duskmate_cloud._paths(mode)
+            self.assertIn("Thumbnails", exclusions)
+            self.assertIn("packages", exclusions)
+            self.assertNotIn("userdata", exclusions)
 
     def test_cloud_transfer_urls_fail_closed_without_https(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -48,6 +50,8 @@ class DuskmateCloudCryptoTest(unittest.TestCase):
                 duskmate_cloud._upload("http://example.invalid/upload", archive)
             with self.assertRaisesRegex(ValueError, "backup_download_url_invalid"):
                 duskmate_cloud._download("http://example.invalid/download", archive)
+            with self.assertRaisesRegex(ValueError, "backup_completion_url_invalid"):
+                duskmate_cloud._complete("http://example.invalid/complete")
 
 
 if __name__ == "__main__":

@@ -27,8 +27,7 @@ from .vendor import pyaes
 MAGIC = b"DMKB1"
 KDF_ROUNDS = 250000
 CHUNK = 1024 * 1024
-EXCLUDED_DIRS = {"temp", "cache", "packages"}
-MOVE_EXCLUDED_DIRS = EXCLUDED_DIRS | {"Thumbnails"}
+EXCLUDED_DIRS = {"temp", "cache", "packages", "Thumbnails"}
 
 
 def _set_status(value):
@@ -37,8 +36,7 @@ def _set_status(value):
 
 def _paths(mode):
     home = xbmcvfs.translatePath("special://home/")
-    exclusions = EXCLUDED_DIRS if mode == "full" else MOVE_EXCLUDED_DIRS
-    return home, exclusions
+    return home, EXCLUDED_DIRS
 
 
 def _manifest(mode):
@@ -182,6 +180,20 @@ def _download(url, destination):
         shutil.copyfileobj(response, out, CHUNK)
 
 
+def _complete(url):
+    if not url:
+        return False
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme != "https" or not parsed.hostname:
+        raise ValueError("backup_completion_url_invalid")
+    request = urllib.request.Request(url, data=b"", method="POST")
+    with urllib.request.urlopen(request, timeout=30) as response:
+        response.read()
+        if response.status not in (200, 204):
+            raise IOError("backup_cleanup_failed")
+    return True
+
+
 def _extract_checked(archive_path, expected_major=None):
     root = xbmcvfs.translatePath("special://home/")
     with zipfile.ZipFile(archive_path, "r") as archive:
@@ -223,7 +235,7 @@ def backup_cloud(upload_url, passphrase_b64, mode="move"):
         shutil.rmtree(work, ignore_errors=True)
 
 
-def restore_cloud(download_url, passphrase_b64):
+def restore_cloud(download_url, passphrase_b64, completion_url=None):
     passphrase = base64.urlsafe_b64decode(passphrase_b64 + "===")
     work = tempfile.mkdtemp(prefix="duskmate-restore-")
     try:
@@ -232,7 +244,14 @@ def restore_cloud(download_url, passphrase_b64):
         _download(download_url, encrypted)
         _decrypt(encrypted, archive, passphrase)
         manifest = _extract_checked(archive)
-        _set_status({"state": "complete", "operation": "restore", "restart_required": True, "manifest": manifest})
+        cleanup_pending = False
+        try:
+            _complete(completion_url)
+        except Exception:
+            cleanup_pending = True
+            xbmc.log("script.duskmate.backup: restore complete; cloud cleanup deferred", xbmc.LOGWARNING)
+        _set_status({"state": "complete", "operation": "restore", "restart_required": True,
+                     "cleanup_pending": cleanup_pending, "manifest": manifest})
     except Exception as error:
         code = str(error) if str(error) in {"backup_password_or_integrity", "incompatible_platform", "incompatible_kodi_major", "unsafe_archive_path"} else "restore_failed"
         xbmc.log("script.duskmate.backup: cloud restore failed: %s" % type(error).__name__, xbmc.LOGERROR)

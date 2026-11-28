@@ -62,7 +62,7 @@ if params.get('action') == 'backup_cloud':
     backup_cloud(params['upload_url'], params['key'], params.get('backup_mode', 'move'))
     raise SystemExit(0)
 elif params.get('action') == 'restore_cloud':
-    restore_cloud(params['download_url'], params['key'])
+    restore_cloud(params['download_url'], params['key'], params.get('completion_url'))
     raise SystemExit(0)
 
 if("mode" in params):
