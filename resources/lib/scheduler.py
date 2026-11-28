@@ -22,9 +22,10 @@ class BackupScheduler:
         self.enabled = utils.getSettingBool("enable_scheduler")
         self.next_run_path = xbmcvfs.translatePath(utils.data_dir()) + 'next_run.txt'
 
-        # display upgrade messages if they exist
+        # The Duskmate fork has its own add-on id and starts with fresh settings. The upstream
+        # 1.5 file-selection migration is therefore never applicable; silently record it so a
+        # legacy upstream warning cannot interrupt TV setup or unattended cloud backup.
         if(utils.getSettingInt('upgrade_notes') < UPGRADE_INT):
-            xbmcgui.Dialog().ok(utils.getString(30010), utils.getString(30132))
             utils.setSetting('upgrade_notes', str(UPGRADE_INT))
 
         # check if a backup should be resumed
