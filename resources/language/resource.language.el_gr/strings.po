@@ -31,7 +31,7 @@ msgstr "Σας έτυχε ποτέ να χάσετε τις ρυθμίσεις �
 
 msgctxt "#30010"
 msgid "Backup"
-msgstr "Αντίγραφο"
+msgstr "Duskmate Backup"
 
 msgctxt "#30011"
 msgid "General"

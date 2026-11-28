@@ -29,7 +29,7 @@ msgstr ""
 
 msgctxt "#30010"
 msgid "Backup"
-msgstr "Backup"
+msgstr "Duskmate Backup"
 
 msgctxt "#30011"
 msgid "General"
