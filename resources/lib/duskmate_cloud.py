@@ -24,6 +24,13 @@ import xbmcvfs
 
 from .vendor import pyaes
 
+try:
+    # Kodi ships PyCryptodome as a native extension.  Prefer it for large TV backups: the
+    # pure-Python fallback is format-compatible but can take hours on entry-level TV boxes.
+    from Cryptodome.Cipher import AES as _native_aes
+except ImportError:  # pragma: no cover - exercised by hosts without Kodi's Python modules
+    _native_aes = None
+
 MAGIC = b"DMKB1"
 KDF_ROUNDS = 250000
 CHUNK = 1024 * 1024
@@ -64,6 +71,12 @@ def _temporary_workspace(prefix):
     """Create transfer work files inside Kodi's writable Android temp directory."""
     root = xbmcvfs.translatePath("special://temp/")
     os.makedirs(root, exist_ok=True)
+    # A process kill cannot run the operation's finally block.  Remove only our own orphaned
+    # workspaces before starting the next operation so an interrupted backup never consumes the
+    # limited internal storage indefinitely.
+    for name in os.listdir(root):
+        if name.startswith(prefix):
+            shutil.rmtree(os.path.join(root, name), ignore_errors=True)
     return tempfile.mkdtemp(prefix=prefix, dir=root)
 
 
@@ -117,12 +130,21 @@ def _derive(passphrase, salt):
     return hashlib.pbkdf2_hmac("sha256", passphrase, salt, KDF_ROUNDS, dklen=64)
 
 
-def _encrypt(source, destination, passphrase):
+def _ctr_cipher(key, iv):
+    initial = int.from_bytes(iv, "big")
+    if _native_aes is not None:
+        return _native_aes.new(key, _native_aes.MODE_CTR, nonce=b"", initial_value=initial)
+    return pyaes.AESModeOfOperationCTR(key, counter=pyaes.Counter(initial))
+
+
+def _encrypt(source, destination, passphrase, progress=None):
     salt, iv = os.urandom(16), os.urandom(16)
     material = _derive(passphrase, salt)
-    cipher = pyaes.AESModeOfOperationCTR(material[:32], counter=pyaes.Counter(int.from_bytes(iv, "big")))
+    cipher = _ctr_cipher(material[:32], iv)
     header = MAGIC + struct.pack(">I", KDF_ROUNDS) + salt + iv
     digest = hmac.new(material[32:], header, hashlib.sha256)
+    total = max(1, os.path.getsize(source))
+    consumed = 0
     with open(source, "rb") as src, open(destination, "wb") as out:
         out.write(header)
         while True:
@@ -133,6 +155,9 @@ def _encrypt(source, destination, passphrase):
             encrypted = cipher.encrypt(chunk)
             digest.update(encrypted)
             out.write(encrypted)
+            consumed += len(chunk)
+            if progress:
+                progress(consumed, total)
         out.write(digest.digest())
 
 
@@ -153,7 +178,7 @@ def _decrypt(source, destination, passphrase):
         material = hashlib.pbkdf2_hmac("sha256", passphrase, salt, rounds, dklen=64)
         digest = hmac.new(material[32:], header, hashlib.sha256)
         remaining = size - header_size - 32
-        cipher = pyaes.AESModeOfOperationCTR(material[:32], counter=pyaes.Counter(int.from_bytes(iv, "big")))
+        cipher = _ctr_cipher(material[:32], iv)
         with open(destination, "wb") as out:
             while remaining:
                 chunk = src.read(min(CHUNK, remaining))
@@ -268,7 +293,14 @@ def backup_cloud(upload_url, passphrase_b64, mode="move", operation_id=None):
         _set_progress("backup", "collecting", 10, operation_id)
         manifest = _safe_archive(mode, archive)
         _set_progress("backup", "encrypting", 45, operation_id)
-        _encrypt(archive, encrypted, passphrase)
+        _encrypt(
+            archive,
+            encrypted,
+            passphrase,
+            lambda done, total: _set_progress(
+                "backup", "encrypting", 45 + int(24 * done / max(1, total)), operation_id,
+            ),
+        )
         _set_progress("backup", "uploading", 70, operation_id)
         size, digest = _upload(upload_url, encrypted, operation_id)
         _set_status({"state": "complete", "operation": "backup", "stage": "complete", "progress": 100,
