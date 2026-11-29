@@ -67,6 +67,32 @@ class DuskmateCloudCryptoTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "backup_completion_url_invalid"):
                 duskmate_cloud._complete("http://example.invalid/complete")
 
+    def test_download_identifies_the_duskmate_client_to_cloudflare(self):
+        original_urlopen = duskmate_cloud.urllib.request.urlopen
+        captured = []
+
+        class Response:
+            status = 200
+            def __enter__(self): return self
+            def __exit__(self, *_args): return False
+            def read(self, _size=-1): return b""
+
+        try:
+            def open_request(request, timeout):
+                captured.append((request, timeout))
+                return Response()
+            duskmate_cloud.urllib.request.urlopen = open_request
+            with tempfile.TemporaryDirectory() as folder:
+                duskmate_cloud._download(
+                    "https://api-staging.duskmate.tv/v1/kodi-backups/download/testtoken",
+                    os.path.join(folder, "backup.dmkb"),
+                )
+        finally:
+            duskmate_cloud.urllib.request.urlopen = original_urlopen
+
+        self.assertEqual(captured[0][0].get_header("User-agent"), "DuskmateKodiBackup/1")
+        self.assertEqual(captured[0][1], 120)
+
     def test_workspace_uses_kodi_writable_temp_directory(self):
         with tempfile.TemporaryDirectory() as folder:
             original = duskmate_cloud.xbmcvfs.translatePath
@@ -87,6 +113,54 @@ class DuskmateCloudCryptoTest(unittest.TestCase):
         self.assertIn('"state":"cancelling"', status)
         self.assertIn('"operation_id":"kb_test"', status)
         self.assertNotIn("password", status.lower())
+
+    def test_restore_reports_safe_stage_specific_failure(self):
+        original_download = duskmate_cloud._download
+        original_status = duskmate_cloud._set_status
+        original_workspace = duskmate_cloud._temporary_workspace
+        statuses = []
+        try:
+            def fail_download(_url, _destination):
+                raise OSError("private detail")
+
+            duskmate_cloud._download = fail_download
+            duskmate_cloud._set_status = statuses.append
+            duskmate_cloud._temporary_workspace = lambda _prefix: tempfile.mkdtemp()
+            with self.assertRaises(OSError):
+                duskmate_cloud.restore_cloud("https://example.invalid/backup", "cGFzc3dvcmQ")
+        finally:
+            duskmate_cloud._download = original_download
+            duskmate_cloud._set_status = original_status
+            duskmate_cloud._temporary_workspace = original_workspace
+
+        self.assertEqual(statuses[-1]["stage"], "download")
+        self.assertEqual(statuses[-1]["code"], "restore_download_failed")
+        self.assertNotIn("private detail", str(statuses[-1]))
+
+    def test_restore_reports_safe_http_status_without_url_or_secret(self):
+        original_download = duskmate_cloud._download
+        original_status = duskmate_cloud._set_status
+        original_workspace = duskmate_cloud._temporary_workspace
+        statuses = []
+
+        class SafeHttpError(OSError):
+            code = 410
+
+        try:
+            duskmate_cloud._download = lambda _url, _destination: (_ for _ in ()).throw(
+                SafeHttpError("https://secret.example/download/token")
+            )
+            duskmate_cloud._set_status = statuses.append
+            duskmate_cloud._temporary_workspace = lambda _prefix: tempfile.mkdtemp()
+            with self.assertRaises(SafeHttpError):
+                duskmate_cloud.restore_cloud("https://secret.example/download/token", "cGFzc3dvcmQ")
+        finally:
+            duskmate_cloud._download = original_download
+            duskmate_cloud._set_status = original_status
+            duskmate_cloud._temporary_workspace = original_workspace
+
+        self.assertEqual(statuses[-1]["code"], "restore_download_http_410")
+        self.assertNotIn("secret.example", str(statuses[-1]))
 
 
 if __name__ == "__main__":

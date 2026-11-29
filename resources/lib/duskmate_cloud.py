@@ -34,6 +34,7 @@ except ImportError:  # pragma: no cover - exercised by hosts without Kodi's Pyth
 MAGIC = b"DMKB1"
 KDF_ROUNDS = 250000
 CHUNK = 1024 * 1024
+TRANSFER_USER_AGENT = "DuskmateKodiBackup/1"
 EXCLUDED_DIRS = {"temp", "cache", "packages", "Thumbnails"}
 CANCEL_PROPERTY = "Duskmate.Backup.CancelRequested"
 
@@ -242,7 +243,8 @@ def _download(url, destination):
     parsed = urllib.parse.urlsplit(url)
     if parsed.scheme != "https" or not parsed.hostname:
         raise ValueError("backup_download_url_invalid")
-    with urllib.request.urlopen(url, timeout=120) as response, open(destination, "wb") as out:
+    request = urllib.request.Request(url, headers={"User-Agent": TRANSFER_USER_AGENT}, method="GET")
+    with urllib.request.urlopen(request, timeout=120) as response, open(destination, "wb") as out:
         shutil.copyfileobj(response, out, CHUNK)
 
 
@@ -252,7 +254,9 @@ def _complete(url):
     parsed = urllib.parse.urlsplit(url)
     if parsed.scheme != "https" or not parsed.hostname:
         raise ValueError("backup_completion_url_invalid")
-    request = urllib.request.Request(url, data=b"", method="POST")
+    request = urllib.request.Request(
+        url, data=b"", headers={"User-Agent": TRANSFER_USER_AGENT}, method="POST"
+    )
     with urllib.request.urlopen(request, timeout=30) as response:
         response.read()
         if response.status not in (200, 204):
@@ -322,12 +326,16 @@ def backup_cloud(upload_url, passphrase_b64, mode="move", operation_id=None):
 def restore_cloud(download_url, passphrase_b64, completion_url=None):
     passphrase = base64.urlsafe_b64decode(passphrase_b64 + "===")
     work = _temporary_workspace("duskmate-restore-")
+    stage = "download"
     try:
         encrypted = os.path.join(work, "kodi.dmkb")
         archive = os.path.join(work, "kodi.zip")
         _download(download_url, encrypted)
+        stage = "decrypt"
         _decrypt(encrypted, archive, passphrase)
+        stage = "extract"
         manifest = _extract_checked(archive)
+        stage = "complete"
         cleanup_pending = False
         try:
             _complete(completion_url)
@@ -337,9 +345,19 @@ def restore_cloud(download_url, passphrase_b64, completion_url=None):
         _set_status({"state": "complete", "operation": "restore", "restart_required": True,
                      "cleanup_pending": cleanup_pending, "manifest": manifest})
     except Exception as error:
-        code = str(error) if str(error) in {"backup_password_or_integrity", "incompatible_platform", "incompatible_kodi_major", "unsafe_archive_path"} else "restore_failed"
+        http_status = getattr(error, "code", None)
+        code = str(error) if str(error) in {
+            "backup_password_or_integrity",
+            "incompatible_platform",
+            "incompatible_kodi_major",
+            "unsafe_archive_path",
+        } else (
+            "restore_%s_http_%s" % (stage, int(http_status))
+            if isinstance(http_status, int)
+            else "restore_%s_failed" % stage
+        )
         xbmc.log("script.duskmate.backup: cloud restore failed: %s" % type(error).__name__, xbmc.LOGERROR)
-        _set_status({"state": "failed", "operation": "restore", "code": code})
+        _set_status({"state": "failed", "operation": "restore", "stage": stage, "code": code})
         raise
     finally:
         shutil.rmtree(work, ignore_errors=True)
