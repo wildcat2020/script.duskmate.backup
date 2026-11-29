@@ -22,6 +22,7 @@ class _Window:
 sys.modules.setdefault("xbmc", types.SimpleNamespace(
     LOGWARNING=2, LOGERROR=4, log=lambda *_args: None,
     getInfoLabel=lambda _name: "21.1", getCondVisibility=lambda _name: True,
+    executeJSONRPC=lambda _request: '{"jsonrpc":"2.0","id":1,"result":"OK"}',
 ))
 sys.modules.setdefault("xbmcgui", types.SimpleNamespace(Window=lambda _id: _Window()))
 sys.modules.setdefault("xbmcvfs", types.SimpleNamespace(translatePath=lambda value: value))
@@ -55,6 +56,33 @@ class DuskmateCloudCryptoTest(unittest.TestCase):
             self.assertIn("Thumbnails", exclusions)
             self.assertIn("packages", exclusions)
             self.assertNotIn("userdata", exclusions)
+
+    def test_tmdbhelper_players_and_default_setting_are_explicit_and_hash_verified(self):
+        with tempfile.TemporaryDirectory() as source, tempfile.TemporaryDirectory() as destination, tempfile.TemporaryDirectory() as work:
+            player = Path(source, "userdata/addon_data/plugin.video.themoviedb.helper/players/duskmate.json")
+            settings = Path(source, "userdata/addon_data/plugin.video.themoviedb.helper/settings.xml")
+            player.parent.mkdir(parents=True)
+            player.write_text('{"plugin":"plugin.video.duskmate"}', encoding="utf-8")
+            settings.write_text('<settings><setting id="default_player">duskmate</setting></settings>', encoding="utf-8")
+            archive = str(Path(work, "backup.zip"))
+            original = duskmate_cloud.xbmcvfs.translatePath
+            try:
+                duskmate_cloud.xbmcvfs.translatePath = lambda value: source if value == "special://home/" else value
+                manifest = duskmate_cloud._safe_archive("full", archive)
+                self.assertIn("userdata/addon_data/plugin.video.themoviedb.helper/players/duskmate.json", manifest["player_state"])
+                self.assertIn("userdata/addon_data/plugin.video.themoviedb.helper/settings.xml", manifest["player_state"])
+                with __import__('zipfile').ZipFile(archive) as saved:
+                    self.assertIn("payload/userdata/addon_data/plugin.video.themoviedb.helper/players/duskmate.json", saved.namelist())
+
+                marker_folder = str(Path(destination, "userdata/addon_data/script.duskmate.backup"))
+                duskmate_cloud.xbmcvfs.translatePath = lambda value: destination if value == "special://home/" else (marker_folder if value.startswith("special://profile/addon_data/script.duskmate.backup") else value)
+                restored = duskmate_cloud._restore_archive_with_stopped_players(archive)
+                self.assertEqual(restored["player_state"], manifest["player_state"])
+                self.assertEqual(Path(destination, "userdata/addon_data/plugin.video.themoviedb.helper/settings.xml").read_text(encoding="utf-8"), settings.read_text(encoding="utf-8"))
+                self.assertTrue(duskmate_cloud.resume_restored_player_addons())
+                self.assertFalse(Path(marker_folder, duskmate_cloud.PLAYER_RESTORE_MARKER).exists())
+            finally:
+                duskmate_cloud.xbmcvfs.translatePath = original
 
     def test_cloud_transfer_urls_fail_closed_without_https(self):
         with tempfile.TemporaryDirectory() as folder:

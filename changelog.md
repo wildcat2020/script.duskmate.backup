@@ -555,3 +555,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 ## Version 0.0.2
 
  - First version, should backup directories as needed
+# 0.1.10
+- Preserve TMDbHelper player definitions and default-player settings as an explicit restore set.
+- Restore player state while TMDbHelper and Duskmate are disabled, verify hashes, then re-enable them on Kodi restart.

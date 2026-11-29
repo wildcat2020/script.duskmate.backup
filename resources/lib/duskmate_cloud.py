@@ -37,6 +37,15 @@ CHUNK = 1024 * 1024
 TRANSFER_USER_AGENT = "DuskmateKodiBackup/1"
 EXCLUDED_DIRS = {"temp", "cache", "packages", "Thumbnails"}
 CANCEL_PROPERTY = "Duskmate.Backup.CancelRequested"
+PLAYER_ADDONS = ("plugin.video.themoviedb.helper", "plugin.video.duskmate")
+PLAYER_STATE_PREFIXES = (
+    "userdata/addon_data/plugin.video.themoviedb.helper/players/",
+    "userdata/addon_data/plugin.video.themoviedb.helper/settings.xml",
+    "userdata/addon_data/plugin.video.duskmate/reconfigured_players/",
+    "userdata/addon_data/plugin.video.duskmate/settings.xml",
+    "userdata/playercorefactory.xml",
+)
+PLAYER_RESTORE_MARKER = "pending-player-restore.json"
 
 
 def _set_status(value):
@@ -109,8 +118,8 @@ def _manifest(mode):
 def _safe_archive(mode, destination):
     root, exclusions = _paths(mode)
     manifest = _manifest(mode)
+    player_state = {}
     with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as archive:
-        archive.writestr("duskmate-manifest.json", json.dumps(manifest, separators=(",", ":")))
         for current, dirs, files in os.walk(root):
             _check_cancelled()
             dirs[:] = [name for name in dirs if name not in exclusions]
@@ -122,9 +131,57 @@ def _safe_archive(mode, destination):
                     continue
                 try:
                     archive.write(source, "payload/" + relative)
+                    if any(relative == prefix or relative.startswith(prefix) for prefix in PLAYER_STATE_PREFIXES):
+                        with open(source, "rb") as player_file:
+                            player_state[relative] = hashlib.sha256(player_file.read()).hexdigest()
                 except (OSError, IOError):
                     xbmc.log("script.duskmate.backup: skipped unreadable Kodi file", xbmc.LOGWARNING)
+        # Player definitions and TMDbHelper's default-player setting are an explicit restore set,
+        # not an accidental side-effect of archiving userdata.
+        manifest["player_state"] = player_state
+        archive.writestr("duskmate-manifest.json", json.dumps(manifest, separators=(",", ":")))
     return manifest
+
+
+def _set_addon_enabled(addon_id, enabled):
+    request = {"jsonrpc": "2.0", "id": 1, "method": "Addons.SetAddonEnabled",
+               "params": {"addonid": addon_id, "enabled": bool(enabled)}}
+    response = json.loads(xbmc.executeJSONRPC(json.dumps(request)))
+    if "error" in response:
+        raise RuntimeError("addon_state_change_failed")
+
+
+def _player_restore_marker():
+    folder = xbmcvfs.translatePath("special://profile/addon_data/script.duskmate.backup/")
+    os.makedirs(folder, exist_ok=True)
+    return os.path.join(folder, PLAYER_RESTORE_MARKER)
+
+
+def _write_player_restore_marker(manifest):
+    with open(_player_restore_marker(), "w", encoding="utf-8") as marker:
+        json.dump({"addons": list(PLAYER_ADDONS), "hashes": manifest.get("player_state", {})}, marker,
+                  separators=(",", ":"))
+
+
+def resume_restored_player_addons():
+    """Verify restored player state before target add-ons get their first post-restore start."""
+    marker = _player_restore_marker()
+    if not os.path.exists(marker):
+        return False
+    with open(marker, "r", encoding="utf-8") as stream:
+        pending = json.load(stream)
+    root = xbmcvfs.translatePath("special://home/")
+    for relative, expected in pending.get("hashes", {}).items():
+        target = os.path.join(root, relative.replace("/", os.sep))
+        if not os.path.isfile(target):
+            raise RuntimeError("restored_player_state_missing")
+        with open(target, "rb") as restored:
+            if hashlib.sha256(restored.read()).hexdigest() != expected:
+                raise RuntimeError("restored_player_state_mismatch")
+    for addon_id in pending.get("addons", []):
+        _set_addon_enabled(addon_id, True)
+    os.remove(marker)
+    return True
 
 
 def _derive(passphrase, salt):
@@ -286,6 +343,24 @@ def _extract_checked(archive_path, expected_major=None):
     return manifest
 
 
+def _restore_archive_with_stopped_players(archive_path):
+    disabled = []
+    try:
+        for addon_id in PLAYER_ADDONS:
+            _set_addon_enabled(addon_id, False)
+            disabled.append(addon_id)
+        manifest = _extract_checked(archive_path)
+        _write_player_restore_marker(manifest)
+        return manifest
+    except Exception:
+        for addon_id in disabled:
+            try:
+                _set_addon_enabled(addon_id, True)
+            except Exception:
+                pass
+        raise
+
+
 def backup_cloud(upload_url, passphrase_b64, mode="move", operation_id=None):
     mode = mode if mode in ("move", "full") else "move"
     passphrase = base64.urlsafe_b64decode(passphrase_b64 + "===")
@@ -334,7 +409,7 @@ def restore_cloud(download_url, passphrase_b64, completion_url=None):
         stage = "decrypt"
         _decrypt(encrypted, archive, passphrase)
         stage = "extract"
-        manifest = _extract_checked(archive)
+        manifest = _restore_archive_with_stopped_players(archive)
         stage = "complete"
         cleanup_pending = False
         try:
