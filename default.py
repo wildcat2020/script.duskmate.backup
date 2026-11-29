@@ -41,13 +41,14 @@ def get_params():
     param = {}
     try:
         for i in sys.argv:
-            args = i
-            if('=' in args):
-                if(args.startswith('?')):
-                    args = args[1:]  # legacy in case of url params
-                splitString = args.split('=', 1)
-                # Upload URLs and encryption material are deliberately never logged.
-                param[splitString[0]] = urllib.parse.unquote_plus(splitString[1])
+            args = i[1:] if i.startswith('?') else i
+            if '=' not in args:
+                continue
+            # Addons.ExecuteAddon may pass either one key=value argument at a time or
+            # a single URL-style query string.  parse_qsl handles both forms without
+            # ever logging the signed upload URL or encryption material.
+            for key, value in urllib.parse.parse_qsl(args, keep_blank_values=True):
+                param[key] = value
     except:
         pass
 
