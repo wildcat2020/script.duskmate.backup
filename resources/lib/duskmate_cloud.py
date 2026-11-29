@@ -398,7 +398,7 @@ def backup_cloud(upload_url, passphrase_b64, mode="move", operation_id=None):
         shutil.rmtree(work, ignore_errors=True)
 
 
-def restore_cloud(download_url, passphrase_b64, completion_url=None):
+def restore_cloud(download_url, passphrase_b64, completion_url=None, operation_id=None):
     passphrase = base64.urlsafe_b64decode(passphrase_b64 + "===")
     work = _temporary_workspace("duskmate-restore-")
     stage = "download"
@@ -417,7 +417,7 @@ def restore_cloud(download_url, passphrase_b64, completion_url=None):
         except Exception:
             cleanup_pending = True
             xbmc.log("script.duskmate.backup: restore complete; cloud cleanup deferred", xbmc.LOGWARNING)
-        _set_status({"state": "complete", "operation": "restore", "restart_required": True,
+        _set_status({"state": "complete", "operation": "restore", "operation_id": operation_id, "restart_required": True,
                      "cleanup_pending": cleanup_pending, "manifest": manifest})
     except Exception as error:
         http_status = getattr(error, "code", None)
@@ -432,7 +432,7 @@ def restore_cloud(download_url, passphrase_b64, completion_url=None):
             else "restore_%s_failed" % stage
         )
         xbmc.log("script.duskmate.backup: cloud restore failed: %s" % type(error).__name__, xbmc.LOGERROR)
-        _set_status({"state": "failed", "operation": "restore", "stage": stage, "code": code})
+        _set_status({"state": "failed", "operation": "restore", "operation_id": operation_id, "stage": stage, "code": code})
         raise
     finally:
         shutil.rmtree(work, ignore_errors=True)

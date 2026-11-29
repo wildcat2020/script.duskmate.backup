@@ -155,7 +155,7 @@ class DuskmateCloudCryptoTest(unittest.TestCase):
             duskmate_cloud._set_status = statuses.append
             duskmate_cloud._temporary_workspace = lambda _prefix: tempfile.mkdtemp()
             with self.assertRaises(OSError):
-                duskmate_cloud.restore_cloud("https://example.invalid/backup", "cGFzc3dvcmQ")
+                duskmate_cloud.restore_cloud("https://example.invalid/backup", "cGFzc3dvcmQ", operation_id="restore-42")
         finally:
             duskmate_cloud._download = original_download
             duskmate_cloud._set_status = original_status
@@ -163,6 +163,7 @@ class DuskmateCloudCryptoTest(unittest.TestCase):
 
         self.assertEqual(statuses[-1]["stage"], "download")
         self.assertEqual(statuses[-1]["code"], "restore_download_failed")
+        self.assertEqual(statuses[-1]["operation_id"], "restore-42")
         self.assertNotIn("private detail", str(statuses[-1]))
 
     def test_restore_reports_safe_http_status_without_url_or_secret(self):

@@ -67,7 +67,7 @@ elif params.get('action') == 'cancel_cloud':
     request_cancel(params.get('operation_id'))
     raise SystemExit(0)
 elif params.get('action') == 'restore_cloud':
-    restore_cloud(params['download_url'], params['key'], params.get('completion_url'))
+    restore_cloud(params['download_url'], params['key'], params.get('completion_url'), params.get('operation_id'))
     raise SystemExit(0)
 elif params.get('action') == 'clear_restored_credentials':
     clear_restored_credentials()
