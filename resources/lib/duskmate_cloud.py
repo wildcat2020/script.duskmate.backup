@@ -28,10 +28,36 @@ MAGIC = b"DMKB1"
 KDF_ROUNDS = 250000
 CHUNK = 1024 * 1024
 EXCLUDED_DIRS = {"temp", "cache", "packages", "Thumbnails"}
+CANCEL_PROPERTY = "Duskmate.Backup.CancelRequested"
 
 
 def _set_status(value):
     xbmcgui.Window(10000).setProperty("Duskmate.Backup.Status", json.dumps(value, separators=(",", ":")))
+
+
+def _set_progress(operation, stage, percent, operation_id=None):
+    value = {"state": "running", "operation": operation, "stage": stage,
+             "progress": max(0, min(100, int(percent)))}
+    if operation_id:
+        value["operation_id"] = operation_id
+    _set_status(value)
+
+
+def _reset_cancel():
+    xbmcgui.Window(10000).clearProperty(CANCEL_PROPERTY)
+
+
+def request_cancel(operation_id=None):
+    xbmcgui.Window(10000).setProperty(CANCEL_PROPERTY, "true")
+    value = {"state": "cancelling", "operation": "backup", "stage": "cancelling", "progress": 0}
+    if operation_id:
+        value["operation_id"] = operation_id
+    _set_status(value)
+
+
+def _check_cancelled():
+    if xbmcgui.Window(10000).getProperty(CANCEL_PROPERTY) == "true":
+        raise InterruptedError("backup_cancelled")
 
 
 def _temporary_workspace(prefix):
@@ -72,8 +98,10 @@ def _safe_archive(mode, destination):
     with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as archive:
         archive.writestr("duskmate-manifest.json", json.dumps(manifest, separators=(",", ":")))
         for current, dirs, files in os.walk(root):
+            _check_cancelled()
             dirs[:] = [name for name in dirs if name not in exclusions]
             for name in files:
+                _check_cancelled()
                 source = os.path.join(current, name)
                 relative = os.path.relpath(source, root).replace("\\", "/")
                 if relative.startswith("../") or relative == "kodi.log" or relative.endswith(".log"):
@@ -98,6 +126,7 @@ def _encrypt(source, destination, passphrase):
     with open(source, "rb") as src, open(destination, "wb") as out:
         out.write(header)
         while True:
+            _check_cancelled()
             chunk = src.read(CHUNK)
             if not chunk:
                 break
@@ -139,11 +168,12 @@ def _decrypt(source, destination, passphrase):
             raise ValueError("backup_password_or_integrity")
 
 
-def _upload(url, path):
+def _upload(url, path, operation_id=None):
     size = os.path.getsize(path)
     sha = hashlib.sha256()
     with open(path, "rb") as stream:
         while True:
+            _check_cancelled()
             chunk = stream.read(CHUNK)
             if not chunk:
                 break
@@ -165,11 +195,15 @@ def _upload(url, path):
         connection.putheader("X-Duskmate-Sha256", sha.hexdigest())
         connection.endheaders()
         with open(path, "rb") as body:
+            sent = 0
             while True:
+                _check_cancelled()
                 chunk = body.read(CHUNK)
                 if not chunk:
                     break
                 connection.send(chunk)
+                sent += len(chunk)
+                _set_progress("backup", "uploading", 70 + int(25 * sent / max(1, size)), operation_id)
         response = connection.getresponse()
         response.read()
         if response.status not in (200, 201):
@@ -223,22 +257,33 @@ def _extract_checked(archive_path, expected_major=None):
     return manifest
 
 
-def backup_cloud(upload_url, passphrase_b64, mode="move"):
+def backup_cloud(upload_url, passphrase_b64, mode="move", operation_id=None):
     mode = mode if mode in ("move", "full") else "move"
     passphrase = base64.urlsafe_b64decode(passphrase_b64 + "===")
     work = _temporary_workspace("duskmate-backup-")
     try:
+        _reset_cancel()
         archive = os.path.join(work, "kodi.zip")
         encrypted = os.path.join(work, "kodi.dmkb")
+        _set_progress("backup", "collecting", 10, operation_id)
         manifest = _safe_archive(mode, archive)
+        _set_progress("backup", "encrypting", 45, operation_id)
         _encrypt(archive, encrypted, passphrase)
-        size, digest = _upload(upload_url, encrypted)
-        _set_status({"state": "complete", "operation": "backup", "size_bytes": size, "sha256": digest, "manifest": manifest})
+        _set_progress("backup", "uploading", 70, operation_id)
+        size, digest = _upload(upload_url, encrypted, operation_id)
+        _set_status({"state": "complete", "operation": "backup", "stage": "complete", "progress": 100,
+                     "operation_id": operation_id, "size_bytes": size, "sha256": digest, "manifest": manifest})
+    except InterruptedError:
+        xbmc.log("script.duskmate.backup: cloud backup cancelled", xbmc.LOGINFO)
+        _set_status({"state": "cancelled", "operation": "backup", "stage": "cancelled", "progress": 0,
+                     "operation_id": operation_id})
     except Exception as error:
         xbmc.log("script.duskmate.backup: cloud backup failed: %s" % type(error).__name__, xbmc.LOGERROR)
-        _set_status({"state": "failed", "operation": "backup", "code": str(error) if str(error) in ("backup_upload_failed",) else "backup_failed"})
+        _set_status({"state": "failed", "operation": "backup", "operation_id": operation_id,
+                     "code": str(error) if str(error) in ("backup_upload_failed",) else "backup_failed"})
         raise
     finally:
+        _reset_cancel()
         shutil.rmtree(work, ignore_errors=True)
 
 

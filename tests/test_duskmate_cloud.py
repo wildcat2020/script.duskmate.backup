@@ -7,7 +7,16 @@ from pathlib import Path
 
 
 class _Window:
-    def setProperty(self, *_args): pass
+    values = {}
+
+    def setProperty(self, key, value):
+        self.values[key] = value
+
+    def getProperty(self, key):
+        return self.values.get(key, "")
+
+    def clearProperty(self, key):
+        self.values.pop(key, None)
 
 
 sys.modules.setdefault("xbmc", types.SimpleNamespace(
@@ -21,6 +30,11 @@ from resources.lib import duskmate_cloud
 
 
 class DuskmateCloudCryptoTest(unittest.TestCase):
+    def setUp(self):
+        # Cancellation is process-wide in Kodi. Every operation resets it before
+        # starting, and every isolated test must model that boundary too.
+        duskmate_cloud._reset_cancel()
+
     def test_encrypted_archive_round_trip_and_wrong_password_fails_closed(self):
         with tempfile.TemporaryDirectory() as folder:
             source = os.path.join(folder, "source.bin")
@@ -63,6 +77,16 @@ class DuskmateCloudCryptoTest(unittest.TestCase):
                 self.assertTrue(Path(workspace).is_dir())
             finally:
                 duskmate_cloud.xbmcvfs.translatePath = original
+
+    def test_cancel_request_interrupts_crypto_and_reports_codes_only_status(self):
+        duskmate_cloud._reset_cancel()
+        duskmate_cloud.request_cancel("kb_test")
+        with self.assertRaisesRegex(InterruptedError, "backup_cancelled"):
+            duskmate_cloud._check_cancelled()
+        status = _Window.values["Duskmate.Backup.Status"]
+        self.assertIn('"state":"cancelling"', status)
+        self.assertIn('"operation_id":"kb_test"', status)
+        self.assertNotIn("password", status.lower())
 
 
 if __name__ == "__main__":

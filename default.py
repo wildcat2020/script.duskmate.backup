@@ -6,7 +6,8 @@ import resources.lib.utils as utils
 from resources.lib.backup import XbmcBackup
 from resources.lib.authorizers import DropboxAuthorizer
 from resources.lib.advanced_editor import AdvancedBackupEditor
-from resources.lib.duskmate_cloud import backup_cloud, restore_cloud
+from resources.lib.duskmate_cloud import backup_cloud, restore_cloud, request_cancel
+from resources.lib.credentials import clear_restored_credentials
 
 # mode constants
 BACKUP = 0
@@ -60,10 +61,16 @@ mode = -1
 params = get_params()
 
 if params.get('action') == 'backup_cloud':
-    backup_cloud(params['upload_url'], params['key'], params.get('backup_mode', 'move'))
+    backup_cloud(params['upload_url'], params['key'], params.get('backup_mode', 'move'), params.get('operation_id'))
+    raise SystemExit(0)
+elif params.get('action') == 'cancel_cloud':
+    request_cancel(params.get('operation_id'))
     raise SystemExit(0)
 elif params.get('action') == 'restore_cloud':
     restore_cloud(params['download_url'], params['key'], params.get('completion_url'))
+    raise SystemExit(0)
+elif params.get('action') == 'clear_restored_credentials':
+    clear_restored_credentials()
     raise SystemExit(0)
 
 if("mode" in params):
