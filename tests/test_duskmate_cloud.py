@@ -53,6 +53,17 @@ class DuskmateCloudCryptoTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "backup_completion_url_invalid"):
                 duskmate_cloud._complete("http://example.invalid/complete")
 
+    def test_workspace_uses_kodi_writable_temp_directory(self):
+        with tempfile.TemporaryDirectory() as folder:
+            original = duskmate_cloud.xbmcvfs.translatePath
+            duskmate_cloud.xbmcvfs.translatePath = lambda value: folder if value == "special://temp/" else value
+            try:
+                workspace = duskmate_cloud._temporary_workspace("duskmate-test-")
+                self.assertEqual(Path(workspace).parent, Path(folder))
+                self.assertTrue(Path(workspace).is_dir())
+            finally:
+                duskmate_cloud.xbmcvfs.translatePath = original
+
 
 if __name__ == "__main__":
     unittest.main()

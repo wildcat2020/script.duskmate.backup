@@ -34,6 +34,13 @@ def _set_status(value):
     xbmcgui.Window(10000).setProperty("Duskmate.Backup.Status", json.dumps(value, separators=(",", ":")))
 
 
+def _temporary_workspace(prefix):
+    """Create transfer work files inside Kodi's writable Android temp directory."""
+    root = xbmcvfs.translatePath("special://temp/")
+    os.makedirs(root, exist_ok=True)
+    return tempfile.mkdtemp(prefix=prefix, dir=root)
+
+
 def _paths(mode):
     home = xbmcvfs.translatePath("special://home/")
     return home, EXCLUDED_DIRS
@@ -219,7 +226,7 @@ def _extract_checked(archive_path, expected_major=None):
 def backup_cloud(upload_url, passphrase_b64, mode="move"):
     mode = mode if mode in ("move", "full") else "move"
     passphrase = base64.urlsafe_b64decode(passphrase_b64 + "===")
-    work = tempfile.mkdtemp(prefix="duskmate-backup-")
+    work = _temporary_workspace("duskmate-backup-")
     try:
         archive = os.path.join(work, "kodi.zip")
         encrypted = os.path.join(work, "kodi.dmkb")
@@ -237,7 +244,7 @@ def backup_cloud(upload_url, passphrase_b64, mode="move"):
 
 def restore_cloud(download_url, passphrase_b64, completion_url=None):
     passphrase = base64.urlsafe_b64decode(passphrase_b64 + "===")
-    work = tempfile.mkdtemp(prefix="duskmate-restore-")
+    work = _temporary_workspace("duskmate-restore-")
     try:
         encrypted = os.path.join(work, "kodi.dmkb")
         archive = os.path.join(work, "kodi.zip")
