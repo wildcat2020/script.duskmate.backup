@@ -562,3 +562,9 @@ v0.1.13
 - Split the Kodi entry point into reviewable argument, action and interactive modules.
 - Remove the unused legacy Dropbox provider path; no PyDrive path is shipped.
 - Document upstream MIT provenance and accepted history-scan exceptions.
+
+v0.1.14
+- Update removed and deprecated Kodi APIs used by dialogs, settings and waits.
+- Normalize language folders and remove an unrecognized duplicate language resource.
+- Align English metadata, translations and logging with official repository rules.
+- Use Kodi's `script.module.pycryptodome` dependency instead of vendored encryption code.

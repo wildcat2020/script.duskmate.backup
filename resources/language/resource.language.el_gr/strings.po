@@ -668,3 +668,7 @@ msgstr ""
 #~ msgctxt "#30058"
 #~ msgid "Dropbox Developer Code Needed"
 #~ msgstr "Απαιτείται Κωδικός Προγραμματιστή Dropbox"
+
+msgctxt "#30164"
+msgid "Upgrade notes"
+msgstr "Σημειώσεις αναβάθμισης"

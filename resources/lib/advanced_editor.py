@@ -106,7 +106,7 @@ class AdvancedBackupEditor:
 
                 # check that this path even exists
                 if(not xbmcvfs.exists(xbmcvfs.translatePath(rootFolder))):
-                    self.dialog.ok(utils.getString(30117), utils.getString(30118), rootFolder)
+                    self.dialog.ok(utils.getString(30117), "%s\n%s" % (utils.getString(30118), rootFolder))
                     return None
             else:
                 # select path to start set
@@ -146,12 +146,12 @@ class AdvancedBackupEditor:
                             backupSet['dirs'].append({"path": addFolder, "type": "include", "recurse": True})
                     else:
                         # this path is already part of another include/exclude rule
-                        self.dialog.ok(utils.getString(30117), utils.getString(30137), addFolder)
+                        self.dialog.ok(utils.getString(30117), "%s\n%s" % (utils.getString(30137), addFolder))
                 else:
                     # folder must be under root folder
-                    self.dialog.ok(utils.getString(30117), utils.getString(30136), rootPath)
+                    self.dialog.ok(utils.getString(30117), "%s\n%s" % (utils.getString(30136), rootPath))
             elif(optionSelected == 2):
-                self.dialog.ok(utils.getString(30121), utils.getString(30130), backupSet['root'])
+                self.dialog.ok(utils.getString(30121), "%s\n%s" % (utils.getString(30130), backupSet['root']))
             elif(optionSelected > 2):
 
                 cOptions = ['Delete']
@@ -201,7 +201,7 @@ class AdvancedBackupEditor:
                     if(customPaths.validateSetName(newSet['name'])):
                         customPaths.addSet(newSet)
                     else:
-                        self.dialog.ok(utils.getString(30117), utils.getString(30138), newSet['name'])
+                        self.dialog.ok(utils.getString(30117), "%s\n%s" % (utils.getString(30138), newSet['name']))
                 else:
                     # bring up a context menu
                     menuOption = self.dialog.contextmenu([utils.getString(30122), utils.getString(30123)])

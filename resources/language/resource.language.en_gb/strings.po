@@ -18,11 +18,11 @@ msgstr ""
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
 msgctxt "Addon Summary"
-msgid "Backup and restore your Kodi database and configuration files in the event of a crash or file corruption."
+msgid "Encrypted Kodi device transfer and full recovery through Duskmate."
 msgstr ""
 
 msgctxt "Addon Description"
-msgid "Ever hosed your Kodi configuration and wished you'd had a backup? Now you can with one easy click. You can export your database, playlist, thumbnails, addons and other configuration details to any source writeable by Kodi or directly to Dropbox cloud storage. Backups can be run on demand or via a scheduler. "
+msgid "Move or recover Kodi add-ons, settings, library, skin and add-on data. The backup is encrypted on the device before upload and its key is never stored in the cloud."
 msgstr ""
 
 msgctxt "#30010"
@@ -638,22 +638,6 @@ msgctxt "#30163"
 msgid "Current folder"
 msgstr ""
 
-msgctxt "#30078"
-msgid "You should restart Kodi to continue"
-msgstr "You should restart Kodi to continue"
-
-msgctxt "#30045"
-msgid "Error: Remote path doesn't exist"
-msgstr "Error: Remote path doesn't exist"
-
-msgctxt "#30056"
-msgid "Check log for Dropbox authorize URL"
-msgstr "Check log for Dropbox authorize URL"
-
-msgctxt "#30057"
-msgid "Click OK when authorized"
-msgstr "Click OK when authorized"
-
-msgctxt "#30058"
-msgid "Dropbox Developer Code Needed"
-msgstr "Dropbox Developer Code Needed"
+msgctxt "#30164"
+msgid "Upgrade notes"
+msgstr ""

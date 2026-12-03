@@ -22,14 +22,7 @@ import xbmc
 import xbmcgui
 import xbmcvfs
 
-from .vendor import pyaes
-
-try:
-    # Kodi ships PyCryptodome as a native extension.  Prefer it for large TV backups: the
-    # pure-Python fallback is format-compatible but can take hours on entry-level TV boxes.
-    from Cryptodome.Cipher import AES as _native_aes
-except ImportError:  # pragma: no cover - exercised by hosts without Kodi's Python modules
-    _native_aes = None
+from Cryptodome.Cipher import AES
 
 MAGIC = b"DMKB1"
 KDF_ROUNDS = 250000
@@ -190,9 +183,7 @@ def _derive(passphrase, salt):
 
 def _ctr_cipher(key, iv):
     initial = int.from_bytes(iv, "big")
-    if _native_aes is not None:
-        return _native_aes.new(key, _native_aes.MODE_CTR, nonce=b"", initial_value=initial)
-    return pyaes.AESModeOfOperationCTR(key, counter=pyaes.Counter(initial))
+    return AES.new(key, AES.MODE_CTR, nonce=b"", initial_value=initial)
 
 
 def _encrypt(source, destination, passphrase, progress=None):
@@ -385,7 +376,7 @@ def backup_cloud(upload_url, passphrase_b64, mode="move", operation_id=None):
         _set_status({"state": "complete", "operation": "backup", "stage": "complete", "progress": 100,
                      "operation_id": operation_id, "size_bytes": size, "sha256": digest, "manifest": manifest})
     except InterruptedError:
-        xbmc.log("script.duskmate.backup: cloud backup cancelled", xbmc.LOGINFO)
+        xbmc.log("script.duskmate.backup: cloud backup cancelled", xbmc.LOGDEBUG)
         _set_status({"state": "cancelled", "operation": "backup", "stage": "cancelled", "progress": 0,
                      "operation_id": operation_id})
     except Exception as error:

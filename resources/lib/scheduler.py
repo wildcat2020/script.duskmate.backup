@@ -85,13 +85,15 @@ class BackupScheduler:
                     # check if we should shut the computer down
                     if(utils.getSettingBool("cron_shutdown")):
                         # wait 10 seconds to make sure all backup processes and files are completed
-                        time.sleep(10)
+                        if self.monitor.waitForAbort(10):
+                            break
                         xbmc.executebuiltin('ShutDown()')
                     else:
                         # find the next run time like normal
                         self.findNextRun(now)
 
-            xbmc.sleep(500)
+            if self.monitor.waitForAbort(0.5):
+                break
 
         # delete monitor to free up memory
         del self.monitor

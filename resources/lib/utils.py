@@ -5,6 +5,7 @@ import xbmcvfs
 
 __addon_id__ = 'script.duskmate.backup'
 __Addon = xbmcaddon.Addon(__addon_id__)
+__Settings = __Addon.getSettings()
 
 
 def data_dir():
@@ -28,21 +29,21 @@ def showNotification(message):
 
 
 def getSetting(name):
-    return __Addon.getSetting(name)
+    return __Settings.getString(name)
 
 def getSettingStringStripped(name):
-    return __Addon.getSettingString(name).strip()
+    return __Settings.getString(name).strip()
 
 def getSettingBool(name):
-    return bool(__Addon.getSettingBool(name))
+    return __Settings.getBool(name)
 
 
 def getSettingInt(name):
-    return __Addon.getSettingInt(name)
+    return __Settings.getInt(name)
 
 
 def setSetting(name, value):
-    __Addon.setSetting(name, value)
+    __Settings.setString(name, value)
 
 
 def getString(string_id):

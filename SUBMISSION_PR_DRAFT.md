@@ -1,6 +1,6 @@
 # Draft: Kodi repo-scripts submission
 
-Title: `[script.duskmate.backup] 0.1.13`
+Title: `[script.duskmate.backup] 0.1.14`
 
 ## Description
 
@@ -18,7 +18,7 @@ short-lived signed URLs; the add-on stores no cloud-provider credential.
 ## Checklist response
 
 - Add-on ID: `script.duskmate.backup`
-- Version: `0.1.13`
+- Version: `0.1.14`
 - Maintainer: Duskmate owner (owner supplies account/contact on submission)
 - Source: `https://github.com/wildcat2020/script.duskmate.backup`
 - Licence: MIT; upstream copyright retained

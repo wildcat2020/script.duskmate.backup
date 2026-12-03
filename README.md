@@ -28,7 +28,7 @@ not redistributed by the Duskmate service.
 This project is based on Rob Weber's `script.xbmcbackup` and retains its MIT
 licence and copyright notice in `LICENSE.txt`. Duskmate modifications are marked
 in the commit history and summarised in `changelog.md` and
-`THIRD_PARTY_NOTICES.md`.
+`third_party_notices.md`.
 
 ## Official Kodi repository preparation
 

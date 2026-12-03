@@ -6,7 +6,7 @@ Target branches: Omega and Piers. Prepared 3 December 2026; not submitted.
 - [x] Complete, unobfuscated source included.
 - [x] `LICENSE.txt` retains the upstream MIT copyright and terms.
 - [x] Upstream is `robweber/xbmcbackup`, MIT licensed by Rob Weber; provenance,
-      modifications and accepted scan exceptions are recorded in `UPSTREAM.md`.
+      modifications and accepted scan exceptions are recorded in `upstream.md`.
 - [x] `addon.xml` includes en_GB metadata and a source URL.
 - [x] 256x256 opaque icon and 1280x720 fanart.
 - [x] No bundled media helper, scraper, player pack or streaming-provider add-on.

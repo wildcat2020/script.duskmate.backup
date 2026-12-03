@@ -6,6 +6,7 @@ from pathlib import Path
 
 EXCLUDED_PARTS = {".git", ".github", ".pytest_cache", ".settings", "__pycache__", "tests", "scripts"}
 EXCLUDED_NAMES = {".gitattributes", ".gitignore", "OFFICIAL_REPOSITORY_CHECKLIST.md", "SUBMISSION_PR_DRAFT.md"}
+TEXT_SUFFIXES = {".json", ".md", ".po", ".py", ".txt", ".xml"}
 
 
 def main():
@@ -25,6 +26,12 @@ def main():
         destination = target / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, destination)
+        # Windows checkouts may use CRLF, while Kodi's repository and review bot
+        # require source packages to use Unix line endings.  Normalize the exact
+        # submission tree so local validation matches the Linux bot checkout.
+        if destination.suffix.lower() in TEXT_SUFFIXES:
+            content = destination.read_bytes().replace(b"\r\n", b"\n")
+            destination.write_bytes(content)
     print(target)
 
 
