@@ -7,7 +7,7 @@ import xbmcvfs
 import os.path
 from . import utils as utils
 from datetime import datetime
-from . vfs import XBMCFileSystem, DropboxFileSystem, ZipFileSystem
+from . vfs import XBMCFileSystem, ZipFileSystem
 from . progressbar import BackupProgressBar
 from resources.lib.guisettings import GuiSettingsManager
 from resources.lib.extractor import ZipExtractor
@@ -61,8 +61,11 @@ class XbmcBackup:
             utils.setSetting("remote_path", "")
         elif(utils.getSetting('remote_selection') == '0'):
             self.remote_vfs = XBMCFileSystem(utils.getSetting("remote_path"))
-        elif(utils.getSetting('remote_selection') == '2'):
-            self.remote_vfs = DropboxFileSystem("/")
+        else:
+            # Provider-specific cloud storage is intentionally not part of the
+            # official-repository candidate. Legacy selections fail closed and
+            # return the user to settings instead of loading a provider SDK.
+            self.remote_vfs = XBMCFileSystem("")
 
         self.remote_base_path = self.remote_vfs.root_path
 
@@ -442,12 +445,7 @@ class XbmcBackup:
     def _copyFile(self, source, dest, sourceFile, destFile):
         result = True
 
-        if(isinstance(source, DropboxFileSystem)):
-            # if copying from cloud storage we need the file handle, use get_file
-            result = source.get_file(sourceFile, destFile)
-        else:
-            # copy using normal method
-            result = dest.put(sourceFile, destFile)
+        result = dest.put(sourceFile, destFile)
 
         return result
 

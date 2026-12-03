@@ -9,6 +9,10 @@ The encrypted transfer path receives short-lived upload or download URLs from th
 Duskmate Android app. Kodi never receives a permanent cloud credential. Archives
 are compressed and encrypted on the TV before upload.
 
+Provider-specific Dropbox and Google Drive upload paths are not part of this
+candidate. Duskmate transfers use short-lived signed URLs and client-side
+encryption instead of permanent provider credentials.
+
 ## Scope
 
 - Kodi configuration and databases

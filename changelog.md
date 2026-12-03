@@ -558,3 +558,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 # 0.1.10
 - Preserve TMDbHelper player definitions and default-player settings as an explicit restore set.
 - Restore player state while TMDbHelper and Duskmate are disabled, verify hashes, then re-enable them on Kodi restart.
+v0.1.13
+- Split the Kodi entry point into reviewable argument, action and interactive modules.
+- Remove the unused legacy Dropbox provider path; no PyDrive path is shipped.
+- Document upstream MIT provenance and accepted history-scan exceptions.

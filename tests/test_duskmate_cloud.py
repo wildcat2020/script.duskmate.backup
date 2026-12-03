@@ -112,7 +112,7 @@ class DuskmateCloudCryptoTest(unittest.TestCase):
             duskmate_cloud.urllib.request.urlopen = open_request
             with tempfile.TemporaryDirectory() as folder:
                 duskmate_cloud._download(
-                    "https://api-staging.duskmate.tv/v1/kodi-backups/download/testtoken",
+                    "https://example.invalid/v1/kodi-backups/download/testtoken",
                     os.path.join(folder, "backup.dmkb"),
                 )
         finally:
