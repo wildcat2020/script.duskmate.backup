@@ -57,10 +57,15 @@ def _scrub_json(value):
 
 
 def clear_restored_credentials(profile_root=None):
+    return clear_restored_credentials_report(profile_root)['cleared']
+
+
+def clear_restored_credentials_report(profile_root=None):
     root = profile_root or xbmcvfs.translatePath('special://profile/addon_data')
     cleared = 0
+    unknown = []
     if not os.path.isdir(root):
-        return 0
+        return {'cleared': 0, 'unknown': [], 'clean': True}
     for folder, _, files in os.walk(root):
         for filename in files:
             path = os.path.join(folder, filename)
@@ -84,4 +89,8 @@ def clear_restored_credentials(profile_root=None):
                         cleared += changed
                 except (OSError, ValueError, TypeError):
                     pass
-    return cleared
+            elif lower.endswith(('.db', '.sqlite', '.sqlite3')):
+                # Opaque stores cannot be proven free of credentials. They are never modified
+                # blindly; the installer must clear or explicitly accept each add-on first.
+                unknown.append(os.path.relpath(path, root).replace('\\', '/'))
+    return {'cleared': cleared, 'unknown': sorted(unknown), 'clean': not unknown}
