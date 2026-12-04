@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <addon id="script.duskmate.backup"
-    name="Duskmate Backup" version="0.1.14" provider-name="Duskmate; based on robweber/xbmcbackup">
+    name="Duskmate Backup" version="0.1.15" provider-name="Duskmate; based on robweber/xbmcbackup">
   <requires>
     <import addon="xbmc.python" version="3.0.1"/>
     <import addon="script.module.dateutil" version="2.8.0" />
@@ -20,8 +20,8 @@
     	<icon>resources/images/icon.png</icon>
 		<fanart>resources/images/fanart.jpg</fanart>
     </assets>
-    <news>Duskmate Backup 0.1.14
-Updated for current Kodi APIs and official-repository review rules. It contains no media helper, scraper, player pack or third-party repository installer.
+    <news>Duskmate Backup 0.1.15
+Restores user-owned add-on configuration generically and byte-identically while keeping credential cleanup separate from configuration transfer.
 </news>
     <summary lang="ar_SA">إنسخ إحتياطياً قاعده بيانات إكس بى إم سى وملفات اﻹعدادات فى حاله وقوع إنهيار مع إمكانيه اﻹسترجاع</summary>
     <summary lang="bg_BG">Добавката може да създава резервни копия и възстановява базата данни и настройките на Kodi, в случай на срив или повреда на файловете.</summary>

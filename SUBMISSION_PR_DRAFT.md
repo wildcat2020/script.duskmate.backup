@@ -1,6 +1,6 @@
 # Draft: Kodi repo-scripts submission
 
-Title: `[script.duskmate.backup] 0.1.14`
+Title: `[script.duskmate.backup] 0.1.15`
 
 ## Description
 
@@ -18,13 +18,14 @@ short-lived signed URLs; the add-on stores no cloud-provider credential.
 ## Checklist response
 
 - Add-on ID: `script.duskmate.backup`
-- Version: `0.1.14`
+- Version: `0.1.15`
 - Maintainer: Duskmate owner (owner supplies account/contact on submission)
 - Source: `https://github.com/wildcat2020/script.duskmate.backup`
 - Licence: MIT; upstream copyright retained
 - Upstream: `robweber/xbmcbackup` by Rob Weber (MIT)
-- Kodi branches: Omega and Piers
-- Test result: 12 unit tests passed; kodi-addon-checker reported zero problems
-  on Omega and Piers (attach Phase 7.4 evidence)
+- Kodi branch: Omega (Kodi 22 also installs Omega add-ons; use a Piers
+  submission only if branch-specific code is required)
+- Test result: attach the current unit-test, kodi-addon-checker and
+  kodi-review-bot results for 0.1.15
 
 This file is a draft only. No PR has been opened.

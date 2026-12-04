@@ -17,12 +17,14 @@ import tempfile
 import urllib.parse
 import urllib.request
 import zipfile
+import xml.etree.ElementTree as ET
 
 import xbmc
 import xbmcgui
 import xbmcvfs
 
 from Cryptodome.Cipher import AES
+from .credentials import SENSITIVE_FILES, _scrub_json, _sensitive
 
 MAGIC = b"DMKB1"
 KDF_ROUNDS = 250000
@@ -30,15 +32,10 @@ CHUNK = 1024 * 1024
 TRANSFER_USER_AGENT = "DuskmateKodiBackup/1"
 EXCLUDED_DIRS = {"temp", "cache", "packages", "Thumbnails"}
 CANCEL_PROPERTY = "Duskmate.Backup.CancelRequested"
-PLAYER_ADDONS = ("plugin.video.themoviedb.helper", "plugin.video.duskmate")
-PLAYER_STATE_PREFIXES = (
-    "userdata/addon_data/plugin.video.themoviedb.helper/players/",
-    "userdata/addon_data/plugin.video.themoviedb.helper/settings.xml",
-    "userdata/addon_data/plugin.video.duskmate/reconfigured_players/",
-    "userdata/addon_data/plugin.video.duskmate/settings.xml",
-    "userdata/playercorefactory.xml",
-)
-PLAYER_RESTORE_MARKER = "pending-player-restore.json"
+CONFIG_RESTORE_MARKER = "pending-addon-restore.json"
+HARDWARE_SETTING_PREFIXES = ("audiooutput.", "videoscreen.", "display.")
+HARDWARE_SETTING_IDS = {"videoplayer.adjustrefreshrate", "videoplayer.usedisplayasclock"}
+OFFICIAL_REPOSITORIES = {"repository.xbmc.org"}
 
 
 def _set_status(value):
@@ -108,10 +105,167 @@ def _manifest(mode):
     }
 
 
-def _safe_archive(mode, destination):
+def _portable_file(relative, source, include_logins):
+    """Return portable bytes, or None when an opaque credential store must fail closed."""
+    if include_logins or not relative.startswith("userdata/addon_data/"):
+        return None, False
+    name = os.path.basename(relative).lower()
+    if name in SENSITIVE_FILES or name.endswith((".db", ".sqlite", ".sqlite3")):
+        return b"", True
+    if name == "settings.xml":
+        try:
+            with open(source, "rb") as raw:
+                original = raw.read()
+            tree = ET.parse(source)
+            changed = 0
+            for node in tree.getroot().iter("setting"):
+                if _sensitive(node.get("id")):
+                    node.set("value", "")
+                    node.text = ""
+                    changed += 1
+            if not changed:
+                return original, False
+            import io
+            stream = io.BytesIO()
+            tree.write(stream, encoding="utf-8", xml_declaration=True)
+            return stream.getvalue(), False
+        except (OSError, ET.ParseError):
+            return b"", True
+    if name.endswith(".json"):
+        try:
+            with open(source, "rb") as raw:
+                original = raw.read()
+            value = json.loads(original.decode("utf-8"))
+            if not _scrub_json(value):
+                return original, False
+            return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"), False
+        except (OSError, ValueError, TypeError):
+            return b"", True
+    return None, False
+
+
+def _jsonrpc(method, params=None):
+    request = {"jsonrpc": "2.0", "id": 1, "method": method}
+    if params is not None:
+        request["params"] = params
+    response = json.loads(xbmc.executeJSONRPC(json.dumps(request, separators=(",", ":"))))
+    if "error" in response:
+        raise RuntimeError("kodi_jsonrpc_failed")
+    return response.get("result") or {}
+
+
+def _addon_inventory():
+    """Record installed add-ons without ever archiving their executable packages."""
+    result = _jsonrpc("Addons.GetAddons", {
+        "enabled": "all",
+        "properties": ["version", "enabled", "installed", "origin", "path"],
+    })
+    inventory = []
+    if not isinstance(result, dict):
+        return inventory
+    for addon in result.get("addons", []):
+        addon_id = str(addon.get("addonid") or "").strip()
+        if not addon_id or addon_id == "script.duskmate.backup":
+            continue
+        origin = str(addon.get("origin") or "").strip()
+        inventory.append({
+            "id": addon_id,
+            "version": str(addon.get("version") or ""),
+            "enabled": bool(addon.get("enabled", True)),
+            "origin": origin,
+            "source": "official" if origin in OFFICIAL_REPOSITORIES else ("repository" if origin else "zip"),
+        })
+    return sorted(inventory, key=lambda value: value["id"])
+
+
+def _repository_sources(root):
+    """Record user-entered source addresses for a user-facing re-add checklist only."""
+    path = os.path.join(root, "userdata", "sources.xml")
+    if not os.path.isfile(path):
+        return []
+    try:
+        tree = ET.parse(path)
+    except (OSError, ET.ParseError):
+        return []
+    sources = []
+    for source in tree.getroot().iter("source"):
+        name = (source.findtext("name") or "").strip()
+        for node in source.findall("path"):
+            address = (node.text or "").strip()
+            if address:
+                sources.append({"name": name, "address": address})
+    return sources
+
+
+def _installed_addons():
+    try:
+        result = _jsonrpc("Addons.GetAddons", {"enabled": "all", "properties": ["version"]})
+    except RuntimeError:
+        return {}
+    if not isinstance(result, dict):
+        return {}
+    return {str(item.get("addonid")): str(item.get("version") or "")
+            for item in result.get("addons", []) if item.get("addonid")}
+
+
+def _request_official_installs(manifest):
+    requested = []
+    if not hasattr(xbmc, "executebuiltin"):
+        return requested
+    installed = _installed_addons()
+    for addon in manifest.get("addons", []):
+        addon_id = addon.get("id")
+        if addon.get("source") != "official" or not addon_id or addon_id in installed:
+            continue
+        xbmc.executebuiltin("InstallAddon(%s)" % addon_id)
+        requested.append(addon_id)
+    return requested
+
+
+def _pending_addon_root():
+    folder = xbmcvfs.translatePath("special://profile/addon_data/script.duskmate.backup/")
+    return os.path.join(folder, "pending-addon-data")
+
+
+def _copy_stream(source, target):
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    with source as src, open(target, "wb") as out:
+        shutil.copyfileobj(src, out, CHUNK)
+
+
+def resume_pending_addon_settings():
+    """Apply staged settings only after the user/source has installed the add-on."""
+    root = _pending_addon_root()
+    if not os.path.isdir(root):
+        return {"applied": [], "pending": []}
+    installed = _installed_addons()
+    destination = os.path.join(xbmcvfs.translatePath("special://home/"), "userdata", "addon_data")
+    applied, pending = [], []
+    for addon_id in sorted(os.listdir(root)):
+        source = os.path.join(root, addon_id)
+        if not os.path.isdir(source):
+            continue
+        if addon_id not in installed:
+            pending.append(addon_id)
+            continue
+        target = os.path.join(destination, addon_id)
+        if os.path.isdir(target):
+            shutil.rmtree(target)
+        shutil.copytree(source, target)
+        shutil.rmtree(source)
+        applied.append(addon_id)
+    if os.path.isdir(root) and not os.listdir(root):
+        os.rmdir(root)
+    result = {"applied": applied, "pending": pending}
+    _set_status({"state": "complete", "operation": "apply_addon_settings", "result": result})
+    return result
+
+
+def _safe_archive(mode, destination, app_configuration_b64=None, include_addons=True, include_logins=False):
     root, exclusions = _paths(mode)
     manifest = _manifest(mode)
-    player_state = {}
+    configuration_state = {}
+    credential_files_excluded = []
     with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as archive:
         for current, dirs, files in os.walk(root):
             _check_cancelled()
@@ -122,16 +276,43 @@ def _safe_archive(mode, destination):
                 relative = os.path.relpath(source, root).replace("\\", "/")
                 if relative.startswith("../") or relative == "kodi.log" or relative.endswith(".log"):
                     continue
+                # Add-on packages are code and are never redistributed in a backup.  The
+                # manifest records how Kodi can reinstall them from their original source.
+                if relative.startswith("addons/"):
+                    continue
+                if not include_addons and relative.startswith("userdata/addon_data/"):
+                    continue
                 try:
-                    archive.write(source, "payload/" + relative)
-                    if any(relative == prefix or relative.startswith(prefix) for prefix in PLAYER_STATE_PREFIXES):
-                        with open(source, "rb") as player_file:
-                            player_state[relative] = hashlib.sha256(player_file.read()).hexdigest()
+                    portable, excluded = _portable_file(relative, source, include_logins)
+                    if excluded:
+                        credential_files_excluded.append(relative)
+                        continue
+                    if portable is None:
+                        archive.write(source, "payload/" + relative)
+                    else:
+                        archive.writestr("payload/" + relative, portable)
+                    if relative.startswith("userdata/addon_data/"):
+                        if portable is not None:
+                            configuration_state[relative] = hashlib.sha256(portable).hexdigest()
+                        else:
+                            with open(source, "rb") as configuration_file:
+                                configuration_state[relative] = hashlib.sha256(configuration_file.read()).hexdigest()
                 except (OSError, IOError):
                     xbmc.log("script.duskmate.backup: skipped unreadable Kodi file", xbmc.LOGWARNING)
-        # Player definitions and TMDbHelper's default-player setting are an explicit restore set,
-        # not an accidental side-effect of archiving userdata.
-        manifest["player_state"] = player_state
+        # Add-on data is copied generically and faithfully. Duskmate does not identify,
+        # curate or special-case player definitions inside the user's own configuration.
+        manifest["configuration_state"] = configuration_state
+        manifest["groups"] = {"kodi_settings": True, "addons": bool(include_addons), "logins": bool(include_logins)}
+        manifest["addon_packages"] = "excluded"
+        manifest["addons"] = _addon_inventory() if include_addons else []
+        manifest["repository_sources"] = _repository_sources(root) if include_addons else []
+        manifest["credential_files_excluded"] = credential_files_excluded
+        if app_configuration_b64:
+            app_configuration = base64.urlsafe_b64decode(app_configuration_b64 + "===")
+            if len(app_configuration) > 256 * 1024:
+                raise ValueError("app_configuration_too_large")
+            archive.writestr("duskmate-app-configuration.json", app_configuration)
+            manifest["app_configuration"] = "included"
         archive.writestr("duskmate-manifest.json", json.dumps(manifest, separators=(",", ":")))
     return manifest
 
@@ -144,21 +325,21 @@ def _set_addon_enabled(addon_id, enabled):
         raise RuntimeError("addon_state_change_failed")
 
 
-def _player_restore_marker():
+def _configuration_restore_marker():
     folder = xbmcvfs.translatePath("special://profile/addon_data/script.duskmate.backup/")
     os.makedirs(folder, exist_ok=True)
-    return os.path.join(folder, PLAYER_RESTORE_MARKER)
+    return os.path.join(folder, CONFIG_RESTORE_MARKER)
 
 
-def _write_player_restore_marker(manifest):
-    with open(_player_restore_marker(), "w", encoding="utf-8") as marker:
-        json.dump({"addons": list(PLAYER_ADDONS), "hashes": manifest.get("player_state", {})}, marker,
+def _write_configuration_restore_marker(manifest, addons):
+    with open(_configuration_restore_marker(), "w", encoding="utf-8") as marker:
+        json.dump({"addons": list(addons), "hashes": manifest.get("configuration_state", {})}, marker,
                   separators=(",", ":"))
 
 
-def resume_restored_player_addons():
-    """Verify restored player state before target add-ons get their first post-restore start."""
-    marker = _player_restore_marker()
+def resume_restored_addons():
+    """Verify restored add-on configuration before its first post-restore start."""
+    marker = _configuration_restore_marker()
     if not os.path.exists(marker):
         return False
     with open(marker, "r", encoding="utf-8") as stream:
@@ -167,10 +348,10 @@ def resume_restored_player_addons():
     for relative, expected in pending.get("hashes", {}).items():
         target = os.path.join(root, relative.replace("/", os.sep))
         if not os.path.isfile(target):
-            raise RuntimeError("restored_player_state_missing")
+            raise RuntimeError("restored_addon_state_missing")
         with open(target, "rb") as restored:
             if hashlib.sha256(restored.read()).hexdigest() != expected:
-                raise RuntimeError("restored_player_state_mismatch")
+                raise RuntimeError("restored_addon_state_mismatch")
     for addon_id in pending.get("addons", []):
         _set_addon_enabled(addon_id, True)
     os.remove(marker)
@@ -321,27 +502,91 @@ def _extract_checked(archive_path, expected_major=None):
             raise ValueError("incompatible_platform")
         if manifest.get("mode") == "full" and int(manifest.get("kodi_major") or 0) != int(current.get("kodi_major") or 0):
             raise ValueError("incompatible_kodi_major")
+        requested = _request_official_installs(manifest)
+        installed = _installed_addons()
+        pending = set()
         for item in archive.infolist():
             if not item.filename.startswith("payload/") or item.is_dir():
                 continue
             relative = item.filename[len("payload/"):]
-            target = os.path.abspath(os.path.join(root, relative))
-            if not target.startswith(os.path.abspath(root) + os.sep):
+            parts = relative.split("/")
+            addon_id = parts[2] if len(parts) > 3 and parts[:2] == ["userdata", "addon_data"] else None
+            if addon_id and addon_id not in installed:
+                pending.add(addon_id)
+                relative_inside_addon = os.path.join(*parts[3:])
+                target = os.path.abspath(os.path.join(_pending_addon_root(), addon_id, relative_inside_addon))
+                allowed_root = os.path.abspath(_pending_addon_root())
+            else:
+                target = os.path.abspath(os.path.join(root, relative))
+                allowed_root = os.path.abspath(root)
+            if not target.startswith(allowed_root + os.sep):
                 raise ValueError("unsafe_archive_path")
-            os.makedirs(os.path.dirname(target), exist_ok=True)
-            with archive.open(item) as src, open(target, "wb") as out:
-                shutil.copyfileobj(src, out, CHUNK)
+            _copy_stream(archive.open(item), target)
+        installed_after = _installed_addons()
+        inventory = {item.get("id"): item for item in manifest.get("addons", [])}
+        manifest["restore_summary"] = {
+            "official_install_requested": requested,
+            "settings_applied": sorted(addon_id for addon_id in installed_after if addon_id in inventory),
+            "re_add_sources": sorted(item.get("id") for item in manifest.get("addons", [])
+                                     if item.get("source") == "repository" and item.get("id") in pending),
+            "manual_zip_install": sorted(item.get("id") for item in manifest.get("addons", [])
+                                         if item.get("source") == "zip" and item.get("id") in pending),
+            "pending_settings": sorted(pending),
+            "different_version": sorted(item["id"] for item in manifest.get("addons", [])
+                                        if item.get("id") in installed_after and item.get("version")
+                                        and installed_after[item["id"]] != item.get("version")),
+        }
     return manifest
 
 
-def _restore_archive_with_stopped_players(archive_path):
-    disabled = []
+def _hardware_settings(path):
+    if not os.path.isfile(path):
+        return {}
     try:
-        for addon_id in PLAYER_ADDONS:
+        root = ET.parse(path).getroot()
+        return {node.get("id"): (node.get("value"), node.text) for node in root.iter("setting")
+                if node.get("id") and (node.get("id").startswith(HARDWARE_SETTING_PREFIXES) or node.get("id") in HARDWARE_SETTING_IDS)}
+    except (OSError, ET.ParseError):
+        return {}
+
+
+def _restore_hardware_settings(path, values):
+    if not values or not os.path.isfile(path):
+        return 0
+    tree = ET.parse(path)
+    changed = 0
+    for node in tree.getroot().iter("setting"):
+        if node.get("id") not in values:
+            continue
+        value, text = values[node.get("id")]
+        if value is None:
+            node.attrib.pop("value", None)
+        else:
+            node.set("value", value)
+        node.text = text
+        changed += 1
+    tree.write(path, encoding="utf-8", xml_declaration=True)
+    return changed
+
+
+def _restore_archive_with_stopped_addons(archive_path, keep_hardware=True):
+    disabled = []
+    root = xbmcvfs.translatePath("special://home/")
+    guisettings = os.path.join(root, "userdata", "guisettings.xml")
+    hardware = _hardware_settings(guisettings) if keep_hardware else {}
+    try:
+        with zipfile.ZipFile(archive_path, "r") as archive:
+            archived_manifest = json.loads(archive.read("duskmate-manifest.json").decode("utf-8"))
+        installed = _installed_addons()
+        affected = sorted(item.get("id") for item in archived_manifest.get("addons", [])
+                          if item.get("id") in installed)
+        for addon_id in affected:
             _set_addon_enabled(addon_id, False)
             disabled.append(addon_id)
         manifest = _extract_checked(archive_path)
-        _write_player_restore_marker(manifest)
+        if keep_hardware:
+            manifest["hardware_settings_kept"] = _restore_hardware_settings(guisettings, hardware)
+        _write_configuration_restore_marker(manifest, disabled)
         return manifest
     except Exception:
         for addon_id in disabled:
@@ -352,7 +597,19 @@ def _restore_archive_with_stopped_players(archive_path):
         raise
 
 
-def backup_cloud(upload_url, passphrase_b64, mode="move", operation_id=None):
+def _app_configuration(archive_path):
+    with zipfile.ZipFile(archive_path, "r") as archive:
+        try:
+            value = archive.read("duskmate-app-configuration.json")
+        except KeyError:
+            return None
+    if len(value) > 256 * 1024:
+        raise ValueError("app_configuration_too_large")
+    return base64.urlsafe_b64encode(value).decode("ascii").rstrip("=")
+
+
+def backup_cloud(upload_url, passphrase_b64, mode="move", operation_id=None, app_configuration_b64=None,
+                 include_addons=True, include_logins=False):
     mode = mode if mode in ("move", "full") else "move"
     passphrase = base64.urlsafe_b64decode(passphrase_b64 + "===")
     work = _temporary_workspace("duskmate-backup-")
@@ -361,7 +618,7 @@ def backup_cloud(upload_url, passphrase_b64, mode="move", operation_id=None):
         archive = os.path.join(work, "kodi.zip")
         encrypted = os.path.join(work, "kodi.dmkb")
         _set_progress("backup", "collecting", 10, operation_id)
-        manifest = _safe_archive(mode, archive)
+        manifest = _safe_archive(mode, archive, app_configuration_b64, include_addons, include_logins)
         _set_progress("backup", "encrypting", 45, operation_id)
         _encrypt(
             archive,
@@ -389,7 +646,7 @@ def backup_cloud(upload_url, passphrase_b64, mode="move", operation_id=None):
         shutil.rmtree(work, ignore_errors=True)
 
 
-def restore_cloud(download_url, passphrase_b64, completion_url=None, operation_id=None):
+def restore_cloud(download_url, passphrase_b64, completion_url=None, operation_id=None, keep_hardware=True):
     passphrase = base64.urlsafe_b64decode(passphrase_b64 + "===")
     work = _temporary_workspace("duskmate-restore-")
     stage = "download"
@@ -400,7 +657,8 @@ def restore_cloud(download_url, passphrase_b64, completion_url=None, operation_i
         stage = "decrypt"
         _decrypt(encrypted, archive, passphrase)
         stage = "extract"
-        manifest = _restore_archive_with_stopped_players(archive)
+        app_configuration = _app_configuration(archive)
+        manifest = _restore_archive_with_stopped_addons(archive, keep_hardware)
         stage = "complete"
         cleanup_pending = False
         try:
@@ -408,8 +666,11 @@ def restore_cloud(download_url, passphrase_b64, completion_url=None, operation_i
         except Exception:
             cleanup_pending = True
             xbmc.log("script.duskmate.backup: restore complete; cloud cleanup deferred", xbmc.LOGWARNING)
-        _set_status({"state": "complete", "operation": "restore", "operation_id": operation_id, "restart_required": True,
-                     "cleanup_pending": cleanup_pending, "manifest": manifest})
+        status = {"state": "complete", "operation": "restore", "operation_id": operation_id, "restart_required": True,
+                  "cleanup_pending": cleanup_pending, "manifest": manifest}
+        if app_configuration:
+            status["app_configuration"] = app_configuration
+        _set_status(status)
     except Exception as error:
         http_status = getattr(error, "code", None)
         code = str(error) if str(error) in {

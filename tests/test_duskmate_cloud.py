@@ -57,32 +57,183 @@ class DuskmateCloudCryptoTest(unittest.TestCase):
             self.assertIn("packages", exclusions)
             self.assertNotIn("userdata", exclusions)
 
-    def test_tmdbhelper_players_and_default_setting_are_explicit_and_hash_verified(self):
+    def test_user_addon_configuration_is_restored_byte_identical_without_player_special_case(self):
         with tempfile.TemporaryDirectory() as source, tempfile.TemporaryDirectory() as destination, tempfile.TemporaryDirectory() as work:
             player = Path(source, "userdata/addon_data/plugin.video.themoviedb.helper/players/duskmate.json")
             settings = Path(source, "userdata/addon_data/plugin.video.themoviedb.helper/settings.xml")
             player.parent.mkdir(parents=True)
-            player.write_text('{"plugin":"plugin.video.duskmate"}', encoding="utf-8")
+            player_bytes = b'{"plugin":"user.installed.player","custom":true}\n'
+            player.write_bytes(player_bytes)
             settings.write_text('<settings><setting id="default_player">duskmate</setting></settings>', encoding="utf-8")
             archive = str(Path(work, "backup.zip"))
             original = duskmate_cloud.xbmcvfs.translatePath
+            original_rpc = duskmate_cloud.xbmc.executeJSONRPC
             try:
                 duskmate_cloud.xbmcvfs.translatePath = lambda value: source if value == "special://home/" else value
                 manifest = duskmate_cloud._safe_archive("full", archive)
-                self.assertIn("userdata/addon_data/plugin.video.themoviedb.helper/players/duskmate.json", manifest["player_state"])
-                self.assertIn("userdata/addon_data/plugin.video.themoviedb.helper/settings.xml", manifest["player_state"])
+                self.assertIn("userdata/addon_data/plugin.video.themoviedb.helper/players/duskmate.json", manifest["configuration_state"])
+                self.assertIn("userdata/addon_data/plugin.video.themoviedb.helper/settings.xml", manifest["configuration_state"])
                 with __import__('zipfile').ZipFile(archive) as saved:
                     self.assertIn("payload/userdata/addon_data/plugin.video.themoviedb.helper/players/duskmate.json", saved.namelist())
 
                 marker_folder = str(Path(destination, "userdata/addon_data/script.duskmate.backup"))
                 duskmate_cloud.xbmcvfs.translatePath = lambda value: destination if value == "special://home/" else (marker_folder if value.startswith("special://profile/addon_data/script.duskmate.backup") else value)
-                restored = duskmate_cloud._restore_archive_with_stopped_players(archive)
-                self.assertEqual(restored["player_state"], manifest["player_state"])
-                self.assertEqual(Path(destination, "userdata/addon_data/plugin.video.themoviedb.helper/settings.xml").read_text(encoding="utf-8"), settings.read_text(encoding="utf-8"))
-                self.assertTrue(duskmate_cloud.resume_restored_player_addons())
-                self.assertFalse(Path(marker_folder, duskmate_cloud.PLAYER_RESTORE_MARKER).exists())
+                import json
+                duskmate_cloud.xbmc.executeJSONRPC = lambda _request: json.dumps({
+                    "jsonrpc": "2.0", "id": 1, "result": {"addons": [
+                        {"addonid": "plugin.video.themoviedb.helper", "version": "6.0"},
+                        {"addonid": "plugin.video.duskmate", "version": "1.0"},
+                    ]},
+                })
+                restored = duskmate_cloud._restore_archive_with_stopped_addons(archive)
+                self.assertEqual(restored["configuration_state"], manifest["configuration_state"])
+                self.assertEqual(
+                    Path(destination, "userdata/addon_data/plugin.video.themoviedb.helper/players/duskmate.json").read_bytes(),
+                    player_bytes,
+                )
+                import xml.etree.ElementTree as ET
+                restored_setting = ET.parse(Path(destination, "userdata/addon_data/plugin.video.themoviedb.helper/settings.xml")).getroot().find("setting")
+                self.assertEqual(restored_setting.get("id"), "default_player")
+                self.assertEqual(restored_setting.text, "duskmate")
+                self.assertTrue(duskmate_cloud.resume_restored_addons())
+                self.assertFalse(Path(marker_folder, duskmate_cloud.CONFIG_RESTORE_MARKER).exists())
             finally:
                 duskmate_cloud.xbmcvfs.translatePath = original
+                duskmate_cloud.xbmc.executeJSONRPC = original_rpc
+
+    def test_household_seed_carries_the_neutral_app_configuration_inside_the_encrypted_archive(self):
+        import base64
+        with tempfile.TemporaryDirectory() as source, tempfile.TemporaryDirectory() as work:
+            Path(source, "userdata").mkdir()
+            Path(source, "userdata/guisettings.xml").write_text("<settings/>", encoding="utf-8")
+            archive = str(Path(work, "seed.zip"))
+            payload = b'{"format":"duskmate-household-seed","tokens":"excluded"}'
+            encoded = base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
+            original = duskmate_cloud.xbmcvfs.translatePath
+            try:
+                duskmate_cloud.xbmcvfs.translatePath = lambda value: source if value == "special://home/" else value
+                manifest = duskmate_cloud._safe_archive("full", archive, encoded)
+                self.assertEqual(manifest["app_configuration"], "included")
+                self.assertEqual(base64.urlsafe_b64decode(duskmate_cloud._app_configuration(archive) + "==="), payload)
+            finally:
+                duskmate_cloud.xbmcvfs.translatePath = original
+
+    def test_logins_are_excluded_unless_explicitly_selected(self):
+        import zipfile
+        with tempfile.TemporaryDirectory() as source, tempfile.TemporaryDirectory() as work:
+            addon_data = Path(source, "userdata/addon_data/plugin.example")
+            addon_data.mkdir(parents=True)
+            Path(addon_data, "settings.xml").write_text(
+                '<settings><setting id="layout" value="grid"/><setting id="access_token" value="secret"/></settings>',
+                encoding="utf-8",
+            )
+            Path(addon_data, "state.db").write_bytes(b"opaque-secret-store")
+            archive = str(Path(work, "without-logins.zip"))
+            original = duskmate_cloud.xbmcvfs.translatePath
+            try:
+                duskmate_cloud.xbmcvfs.translatePath = lambda value: source if value == "special://home/" else value
+                manifest = duskmate_cloud._safe_archive("full", archive, include_addons=True, include_logins=False)
+                with zipfile.ZipFile(archive) as saved:
+                    settings = saved.read("payload/userdata/addon_data/plugin.example/settings.xml").decode("utf-8")
+                    self.assertIn('value="grid"', settings)
+                    self.assertNotIn('value="secret"', settings)
+                    self.assertNotIn("payload/userdata/addon_data/plugin.example/state.db", saved.namelist())
+                self.assertIn("userdata/addon_data/plugin.example/state.db", manifest["credential_files_excluded"])
+            finally:
+                duskmate_cloud.xbmcvfs.translatePath = original
+
+    def test_addon_packages_are_never_stored_and_manifest_records_origin(self):
+        import json
+        import zipfile
+        with tempfile.TemporaryDirectory() as source, tempfile.TemporaryDirectory() as work:
+            package = Path(source, "addons/plugin.video.example/default.py")
+            package.parent.mkdir(parents=True)
+            package.write_text("raise RuntimeError('must never be redistributed')", encoding="utf-8")
+            settings = Path(source, "userdata/addon_data/plugin.video.example/settings.xml")
+            settings.parent.mkdir(parents=True)
+            settings.write_text('<settings><setting id="layout" value="grid"/></settings>', encoding="utf-8")
+            Path(source, "userdata/sources.xml").write_text(
+                '<sources><files><source><name>Example</name><path>https://repo.example/</path></source></files></sources>',
+                encoding="utf-8",
+            )
+            archive = str(Path(work, "seed.zip"))
+            original_path = duskmate_cloud.xbmcvfs.translatePath
+            original_rpc = duskmate_cloud.xbmc.executeJSONRPC
+            try:
+                duskmate_cloud.xbmcvfs.translatePath = lambda value: source if value == "special://home/" else value
+                duskmate_cloud.xbmc.executeJSONRPC = lambda _request: json.dumps({
+                    "jsonrpc": "2.0", "id": 1, "result": {"addons": [{
+                        "addonid": "plugin.video.example", "version": "2.4.0", "enabled": True,
+                        "installed": True, "origin": "repository.example", "path": "special://home/addons/plugin.video.example/",
+                    }]},
+                })
+                manifest = duskmate_cloud._safe_archive("full", archive, include_addons=True)
+                with zipfile.ZipFile(archive) as saved:
+                    self.assertFalse(any(name.startswith("payload/addons/") for name in saved.namelist()))
+                    self.assertIn("payload/userdata/addon_data/plugin.video.example/settings.xml", saved.namelist())
+                self.assertEqual(manifest["addon_packages"], "excluded")
+                self.assertEqual(manifest["addons"][0]["source"], "repository")
+                self.assertEqual(manifest["addons"][0]["version"], "2.4.0")
+                self.assertEqual(manifest["repository_sources"][0]["address"], "https://repo.example/")
+            finally:
+                duskmate_cloud.xbmcvfs.translatePath = original_path
+                duskmate_cloud.xbmc.executeJSONRPC = original_rpc
+
+    def test_missing_addon_settings_are_staged_until_addon_is_installed(self):
+        import json
+        import zipfile
+        with tempfile.TemporaryDirectory() as source, tempfile.TemporaryDirectory() as destination, tempfile.TemporaryDirectory() as work:
+            archive = str(Path(work, "seed.zip"))
+            manifest = duskmate_cloud._manifest("full")
+            manifest.update({"addons": [{"id": "plugin.video.ziponly", "version": "1.0", "source": "zip"}]})
+            with zipfile.ZipFile(archive, "w") as saved:
+                saved.writestr("duskmate-manifest.json", json.dumps(manifest))
+                saved.writestr("payload/userdata/addon_data/plugin.video.ziponly/settings.xml", "<settings/>")
+            original_path = duskmate_cloud.xbmcvfs.translatePath
+            original_rpc = duskmate_cloud.xbmc.executeJSONRPC
+            try:
+                addon_data = str(Path(destination, "userdata/addon_data/script.duskmate.backup"))
+                duskmate_cloud.xbmcvfs.translatePath = lambda value: (
+                    destination if value == "special://home/" else
+                    addon_data if value.startswith("special://profile/addon_data/script.duskmate.backup") else value
+                )
+                installed = set()
+                def rpc(_request):
+                    return json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"addons": [
+                        {"addonid": addon_id, "version": "1.0"} for addon_id in installed
+                    ]}})
+                duskmate_cloud.xbmc.executeJSONRPC = rpc
+                restored = duskmate_cloud._extract_checked(archive)
+                self.assertEqual(restored["restore_summary"]["manual_zip_install"], ["plugin.video.ziponly"])
+                self.assertFalse(Path(destination, "userdata/addon_data/plugin.video.ziponly/settings.xml").exists())
+                installed.add("plugin.video.ziponly")
+                result = duskmate_cloud.resume_pending_addon_settings()
+                self.assertEqual(result["applied"], ["plugin.video.ziponly"])
+                self.assertTrue(Path(destination, "userdata/addon_data/plugin.video.ziponly/settings.xml").exists())
+            finally:
+                duskmate_cloud.xbmcvfs.translatePath = original_path
+                duskmate_cloud.xbmc.executeJSONRPC = original_rpc
+
+    def test_destination_hardware_settings_can_be_kept(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "guisettings.xml")
+            path.write_text(
+                '<settings><setting id="audiooutput.passthrough" value="false"/>'
+                '<setting id="videoscreen.resolution">destination</setting>'
+                '<setting id="locale.language">Greek</setting></settings>', encoding="utf-8",
+            )
+            captured = duskmate_cloud._hardware_settings(str(path))
+            path.write_text(
+                '<settings><setting id="audiooutput.passthrough" value="true"/>'
+                '<setting id="videoscreen.resolution">source</setting>'
+                '<setting id="locale.language">English</setting></settings>', encoding="utf-8",
+            )
+            self.assertEqual(duskmate_cloud._restore_hardware_settings(str(path), captured), 2)
+            root = __import__('xml.etree.ElementTree', fromlist=['ElementTree']).parse(path).getroot()
+            settings = {node.get('id'): (node.get('value') or node.text) for node in root.iter('setting')}
+            self.assertEqual(settings['audiooutput.passthrough'], 'false')
+            self.assertEqual(settings['videoscreen.resolution'], 'destination')
+            self.assertEqual(settings['locale.language'], 'English')
 
     def test_cloud_transfer_urls_fail_closed_without_https(self):
         with tempfile.TemporaryDirectory() as folder:

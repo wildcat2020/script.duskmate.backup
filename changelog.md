@@ -568,3 +568,6 @@ v0.1.14
 - Normalize language folders and remove an unrecognized duplicate language resource.
 - Align English metadata, translations and logging with official repository rules.
 - Use Kodi's `script.module.pycryptodome` dependency instead of vendored encryption code.
+# 0.1.15
+- Restores all user-owned add-on configuration generically and verifies it byte-for-byte before re-enabling affected add-ons.
+- Keeps handover credential cleanup separate from configuration transfer, so non-credential files remain unchanged.
