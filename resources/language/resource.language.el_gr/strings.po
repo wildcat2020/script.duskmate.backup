@@ -672,3 +672,19 @@ msgstr ""
 msgctxt "#30164"
 msgid "Upgrade notes"
 msgstr "Σημειώσεις αναβάθμισης"
+
+msgctxt "#30165"
+msgid "Duskmate Backup"
+msgstr "Αντίγραφο ασφαλείας Duskmate"
+
+msgctxt "#30166"
+msgid "Allow Duskmate Backup to read Kodi's file-source list for the restore checklist?"
+msgstr "Να επιτρέπεται στο Duskmate Backup να διαβάσει τη λίστα πηγών αρχείων του Kodi για τη λίστα επαναφοράς;"
+
+msgctxt "#30167"
+msgid "Install the missing add-ons from Kodi's official repository now?"
+msgstr "Να εγκατασταθούν τώρα τα add-ons που λείπουν από το επίσημο repository του Kodi;"
+
+msgctxt "#30168"
+msgid "Read this TV's current Kodi display and audio settings so they can be kept?"
+msgstr "Να διαβαστούν οι τρέχουσες ρυθμίσεις εικόνας και ήχου του Kodi σε αυτή την τηλεόραση ώστε να διατηρηθούν;"

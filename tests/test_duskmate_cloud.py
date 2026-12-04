@@ -19,12 +19,19 @@ class _Window:
         self.values.pop(key, None)
 
 
+class _Dialog:
+    answer = True
+
+    def yesno(self, *_args, **_kwargs):
+        return self.answer
+
+
 sys.modules.setdefault("xbmc", types.SimpleNamespace(
     LOGWARNING=2, LOGERROR=4, log=lambda *_args: None,
     getInfoLabel=lambda _name: "21.1", getCondVisibility=lambda _name: True,
     executeJSONRPC=lambda _request: '{"jsonrpc":"2.0","id":1,"result":"OK"}',
 ))
-sys.modules.setdefault("xbmcgui", types.SimpleNamespace(Window=lambda _id: _Window()))
+sys.modules.setdefault("xbmcgui", types.SimpleNamespace(Window=lambda _id: _Window(), Dialog=lambda: _Dialog()))
 sys.modules.setdefault("xbmcvfs", types.SimpleNamespace(translatePath=lambda value: value))
 
 from resources.lib import duskmate_cloud
@@ -35,6 +42,79 @@ class DuskmateCloudCryptoTest(unittest.TestCase):
         # Cancellation is process-wide in Kodi. Every operation resets it before
         # starting, and every isolated test must model that boundary too.
         duskmate_cloud._reset_cancel()
+        _Dialog.answer = True
+
+    def test_kodi_owned_file_reads_and_official_installs_require_confirmation(self):
+        import json
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder, "userdata/sources.xml")
+            source.parent.mkdir(parents=True)
+            source.write_text(
+                '<sources><files><source><name>Example</name><path>https://repo.example/</path></source></files></sources>',
+                encoding="utf-8",
+            )
+            _Dialog.answer = False
+            self.assertEqual(duskmate_cloud._repository_sources(folder), [])
+            _Dialog.answer = True
+            self.assertEqual(duskmate_cloud._repository_sources(folder)[0]["address"], "https://repo.example/")
+
+        original_rpc = duskmate_cloud.xbmc.executeJSONRPC
+        original_builtin = getattr(duskmate_cloud.xbmc, "executebuiltin", None)
+        calls = []
+        try:
+            duskmate_cloud.xbmc.executeJSONRPC = lambda _request: json.dumps({
+                "jsonrpc": "2.0", "id": 1, "result": {"addons": []},
+            })
+            duskmate_cloud.xbmc.executebuiltin = calls.append
+            manifest = {"addons": [{"id": "plugin.video.example", "source": "official"}]}
+            _Dialog.answer = False
+            self.assertEqual(duskmate_cloud._request_official_installs(manifest), [])
+            self.assertEqual(calls, [])
+            _Dialog.answer = True
+            self.assertEqual(duskmate_cloud._request_official_installs(manifest), ["plugin.video.example"])
+            self.assertEqual(calls, ["InstallAddon(plugin.video.example)"])
+        finally:
+            duskmate_cloud.xbmc.executeJSONRPC = original_rpc
+            if original_builtin is None:
+                delattr(duskmate_cloud.xbmc, "executebuiltin")
+            else:
+                duskmate_cloud.xbmc.executebuiltin = original_builtin
+
+    def test_current_hardware_settings_are_read_only_after_confirmation(self):
+        import json
+        import zipfile
+        with tempfile.TemporaryDirectory() as folder:
+            guisettings = Path(folder, "userdata/guisettings.xml")
+            guisettings.parent.mkdir(parents=True)
+            guisettings.write_text(
+                '<settings><setting id="audiooutput.passthrough" value="false"/></settings>',
+                encoding="utf-8",
+            )
+            archive = Path(folder, "backup.zip")
+            with zipfile.ZipFile(archive, "w") as saved:
+                saved.writestr("duskmate-manifest.json", json.dumps({"addons": []}))
+            original_path = duskmate_cloud.xbmcvfs.translatePath
+            original_extract = duskmate_cloud._extract_checked
+            reads = []
+            try:
+                marker_folder = str(Path(folder, "userdata/addon_data/script.duskmate.backup"))
+                duskmate_cloud.xbmcvfs.translatePath = lambda value: (
+                    folder if value == "special://home/" else
+                    marker_folder if value.startswith("special://profile/addon_data/script.duskmate.backup") else value
+                )
+                duskmate_cloud._extract_checked = lambda _archive: {"addons": []}
+                original_hardware = duskmate_cloud._hardware_settings
+                duskmate_cloud._hardware_settings = lambda path: reads.append(path) or {}
+                _Dialog.answer = False
+                duskmate_cloud._restore_archive_with_stopped_addons(str(archive))
+                self.assertEqual(reads, [])
+                _Dialog.answer = True
+                duskmate_cloud._restore_archive_with_stopped_addons(str(archive))
+                self.assertEqual(reads, [str(guisettings)])
+            finally:
+                duskmate_cloud.xbmcvfs.translatePath = original_path
+                duskmate_cloud._extract_checked = original_extract
+                duskmate_cloud._hardware_settings = original_hardware
 
     def test_encrypted_archive_round_trip_and_wrong_password_fails_closed(self):
         with tempfile.TemporaryDirectory() as folder:

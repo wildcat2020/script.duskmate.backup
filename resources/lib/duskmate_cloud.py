@@ -38,6 +38,16 @@ HARDWARE_SETTING_IDS = {"videoplayer.adjustrefreshrate", "videoplayer.usedisplay
 OFFICIAL_REPOSITORIES = {"repository.xbmc.org"}
 
 
+def _localized(string_id, fallback):
+    """Resolve this add-on's own strings without importing xbmcaddon in test hosts."""
+    try:
+        import xbmcaddon
+        value = xbmcaddon.Addon().getLocalizedString(string_id)
+        return value or fallback
+    except (ImportError, AttributeError, RuntimeError, TypeError):
+        return fallback
+
+
 def _set_status(value):
     xbmcgui.Window(10000).setProperty("Duskmate.Backup.Status", json.dumps(value, separators=(",", ":")))
 
@@ -181,7 +191,13 @@ def _addon_inventory():
 def _repository_sources(root):
     """Record user-entered source addresses for a user-facing re-add checklist only."""
     path = os.path.join(root, "userdata", "sources.xml")
-    if not os.path.isfile(path):
+    if not xbmcgui.Dialog().yesno(
+        _localized(30165, "Duskmate Backup"),
+        message=_localized(
+            30166,
+            "Allow Duskmate Backup to read Kodi's file-source list for the restore checklist?",
+        ),
+    ) or not os.path.isfile(path):
         return []
     try:
         tree = ET.parse(path)
@@ -213,10 +229,21 @@ def _request_official_installs(manifest):
     if not hasattr(xbmc, "executebuiltin"):
         return requested
     installed = _installed_addons()
+    candidates = []
     for addon in manifest.get("addons", []):
         addon_id = addon.get("id")
         if addon.get("source") != "official" or not addon_id or addon_id in installed:
             continue
+        candidates.append(addon_id)
+    if not candidates or not xbmcgui.Dialog().yesno(
+        _localized(30165, "Duskmate Backup"),
+        message=_localized(
+            30167,
+            "Install the missing add-ons from Kodi's official repository now?",
+        ),
+    ):
+        return requested
+    for addon_id in candidates:
         xbmc.executebuiltin("InstallAddon(%s)" % addon_id)
         requested.append(addon_id)
     return requested
@@ -573,6 +600,16 @@ def _restore_archive_with_stopped_addons(archive_path, keep_hardware=True):
     disabled = []
     root = xbmcvfs.translatePath("special://home/")
     guisettings = os.path.join(root, "userdata", "guisettings.xml")
+    if keep_hardware:
+        keep_hardware = xbmcgui.Dialog().yesno(
+            _localized(30165, "Duskmate Backup"),
+            message=_localized(
+                30168,
+                "Read this TV's current Kodi display and audio settings so they can be kept?",
+            ),
+        )
+    if keep_hardware and not os.path.isfile(guisettings):
+        keep_hardware = False
     hardware = _hardware_settings(guisettings) if keep_hardware else {}
     try:
         with zipfile.ZipFile(archive_path, "r") as archive:

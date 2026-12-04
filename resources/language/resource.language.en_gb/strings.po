@@ -641,3 +641,19 @@ msgstr ""
 msgctxt "#30164"
 msgid "Upgrade notes"
 msgstr ""
+
+msgctxt "#30165"
+msgid "Duskmate Backup"
+msgstr ""
+
+msgctxt "#30166"
+msgid "Allow Duskmate Backup to read Kodi's file-source list for the restore checklist?"
+msgstr ""
+
+msgctxt "#30167"
+msgid "Install the missing add-ons from Kodi's official repository now?"
+msgstr ""
+
+msgctxt "#30168"
+msgid "Read this TV's current Kodi display and audio settings so they can be kept?"
+msgstr ""
