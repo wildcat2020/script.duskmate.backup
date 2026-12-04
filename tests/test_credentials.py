@@ -14,6 +14,10 @@ class CredentialSanitizerTest(unittest.TestCase):
             managed = Path(folder) / 'script.module.duskmate.sync.trakt'
             unrelated = Path(folder) / 'plugin.video.unrelated'
             managed.mkdir(); unrelated.mkdir()
+            player = unrelated / 'players' / 'owner-player.json'
+            player.parent.mkdir()
+            player_bytes = b'{"plugin":"owner.player","custom":true}\n'
+            player.write_bytes(player_bytes)
             managed.joinpath('settings.xml').write_text(
                 '<settings><setting id="access_token" value="old"/><setting id="region" value="GR"/></settings>', encoding='utf-8')
             unrelated.joinpath('settings.xml').write_text(
@@ -22,6 +26,7 @@ class CredentialSanitizerTest(unittest.TestCase):
             self.assertNotIn('value="old"', managed.joinpath('settings.xml').read_text(encoding='utf-8'))
             self.assertIn('value="GR"', managed.joinpath('settings.xml').read_text(encoding='utf-8'))
             self.assertNotIn('value="keep"', unrelated.joinpath('settings.xml').read_text(encoding='utf-8'))
+            self.assertEqual(player.read_bytes(), player_bytes)
 
     def test_unknown_opaque_credential_format_blocks_handover(self):
         with tempfile.TemporaryDirectory() as folder:

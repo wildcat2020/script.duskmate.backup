@@ -32,15 +32,7 @@ CHUNK = 1024 * 1024
 TRANSFER_USER_AGENT = "DuskmateKodiBackup/1"
 EXCLUDED_DIRS = {"temp", "cache", "packages", "Thumbnails"}
 CANCEL_PROPERTY = "Duskmate.Backup.CancelRequested"
-PLAYER_ADDONS = ("plugin.video.themoviedb.helper", "plugin.video.duskmate")
-PLAYER_STATE_PREFIXES = (
-    "userdata/addon_data/plugin.video.themoviedb.helper/players/",
-    "userdata/addon_data/plugin.video.themoviedb.helper/settings.xml",
-    "userdata/addon_data/plugin.video.duskmate/reconfigured_players/",
-    "userdata/addon_data/plugin.video.duskmate/settings.xml",
-    "userdata/playercorefactory.xml",
-)
-PLAYER_RESTORE_MARKER = "pending-player-restore.json"
+CONFIG_RESTORE_MARKER = "pending-addon-restore.json"
 HARDWARE_SETTING_PREFIXES = ("audiooutput.", "videoscreen.", "display.")
 HARDWARE_SETTING_IDS = {"videoplayer.adjustrefreshrate", "videoplayer.usedisplayasclock"}
 OFFICIAL_REPOSITORIES = {"repository.xbmc.org"}
@@ -122,11 +114,17 @@ def _portable_file(relative, source, include_logins):
         return b"", True
     if name == "settings.xml":
         try:
+            with open(source, "rb") as raw:
+                original = raw.read()
             tree = ET.parse(source)
+            changed = 0
             for node in tree.getroot().iter("setting"):
                 if _sensitive(node.get("id")):
                     node.set("value", "")
                     node.text = ""
+                    changed += 1
+            if not changed:
+                return original, False
             import io
             stream = io.BytesIO()
             tree.write(stream, encoding="utf-8", xml_declaration=True)
@@ -135,9 +133,11 @@ def _portable_file(relative, source, include_logins):
             return b"", True
     if name.endswith(".json"):
         try:
-            with open(source, "r", encoding="utf-8") as raw:
-                value = json.load(raw)
-            _scrub_json(value)
+            with open(source, "rb") as raw:
+                original = raw.read()
+            value = json.loads(original.decode("utf-8"))
+            if not _scrub_json(value):
+                return original, False
             return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"), False
         except (OSError, ValueError, TypeError):
             return b"", True
@@ -264,7 +264,7 @@ def resume_pending_addon_settings():
 def _safe_archive(mode, destination, app_configuration_b64=None, include_addons=True, include_logins=False):
     root, exclusions = _paths(mode)
     manifest = _manifest(mode)
-    player_state = {}
+    configuration_state = {}
     credential_files_excluded = []
     with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as archive:
         for current, dirs, files in os.walk(root):
@@ -291,17 +291,17 @@ def _safe_archive(mode, destination, app_configuration_b64=None, include_addons=
                         archive.write(source, "payload/" + relative)
                     else:
                         archive.writestr("payload/" + relative, portable)
-                    if any(relative == prefix or relative.startswith(prefix) for prefix in PLAYER_STATE_PREFIXES):
+                    if relative.startswith("userdata/addon_data/"):
                         if portable is not None:
-                            player_state[relative] = hashlib.sha256(portable).hexdigest()
+                            configuration_state[relative] = hashlib.sha256(portable).hexdigest()
                         else:
-                            with open(source, "rb") as player_file:
-                                player_state[relative] = hashlib.sha256(player_file.read()).hexdigest()
+                            with open(source, "rb") as configuration_file:
+                                configuration_state[relative] = hashlib.sha256(configuration_file.read()).hexdigest()
                 except (OSError, IOError):
                     xbmc.log("script.duskmate.backup: skipped unreadable Kodi file", xbmc.LOGWARNING)
-        # Player definitions and TMDbHelper's default-player setting are an explicit restore set,
-        # not an accidental side-effect of archiving userdata.
-        manifest["player_state"] = player_state
+        # Add-on data is copied generically and faithfully. Duskmate does not identify,
+        # curate or special-case player definitions inside the user's own configuration.
+        manifest["configuration_state"] = configuration_state
         manifest["groups"] = {"kodi_settings": True, "addons": bool(include_addons), "logins": bool(include_logins)}
         manifest["addon_packages"] = "excluded"
         manifest["addons"] = _addon_inventory() if include_addons else []
@@ -325,21 +325,21 @@ def _set_addon_enabled(addon_id, enabled):
         raise RuntimeError("addon_state_change_failed")
 
 
-def _player_restore_marker():
+def _configuration_restore_marker():
     folder = xbmcvfs.translatePath("special://profile/addon_data/script.duskmate.backup/")
     os.makedirs(folder, exist_ok=True)
-    return os.path.join(folder, PLAYER_RESTORE_MARKER)
+    return os.path.join(folder, CONFIG_RESTORE_MARKER)
 
 
-def _write_player_restore_marker(manifest):
-    with open(_player_restore_marker(), "w", encoding="utf-8") as marker:
-        json.dump({"addons": list(PLAYER_ADDONS), "hashes": manifest.get("player_state", {})}, marker,
+def _write_configuration_restore_marker(manifest, addons):
+    with open(_configuration_restore_marker(), "w", encoding="utf-8") as marker:
+        json.dump({"addons": list(addons), "hashes": manifest.get("configuration_state", {})}, marker,
                   separators=(",", ":"))
 
 
-def resume_restored_player_addons():
-    """Verify restored player state before target add-ons get their first post-restore start."""
-    marker = _player_restore_marker()
+def resume_restored_addons():
+    """Verify restored add-on configuration before its first post-restore start."""
+    marker = _configuration_restore_marker()
     if not os.path.exists(marker):
         return False
     with open(marker, "r", encoding="utf-8") as stream:
@@ -348,10 +348,10 @@ def resume_restored_player_addons():
     for relative, expected in pending.get("hashes", {}).items():
         target = os.path.join(root, relative.replace("/", os.sep))
         if not os.path.isfile(target):
-            raise RuntimeError("restored_player_state_missing")
+            raise RuntimeError("restored_addon_state_missing")
         with open(target, "rb") as restored:
             if hashlib.sha256(restored.read()).hexdigest() != expected:
-                raise RuntimeError("restored_player_state_mismatch")
+                raise RuntimeError("restored_addon_state_mismatch")
     for addon_id in pending.get("addons", []):
         _set_addon_enabled(addon_id, True)
     os.remove(marker)
@@ -569,19 +569,24 @@ def _restore_hardware_settings(path, values):
     return changed
 
 
-def _restore_archive_with_stopped_players(archive_path, keep_hardware=True):
+def _restore_archive_with_stopped_addons(archive_path, keep_hardware=True):
     disabled = []
     root = xbmcvfs.translatePath("special://home/")
     guisettings = os.path.join(root, "userdata", "guisettings.xml")
     hardware = _hardware_settings(guisettings) if keep_hardware else {}
     try:
-        for addon_id in PLAYER_ADDONS:
+        with zipfile.ZipFile(archive_path, "r") as archive:
+            archived_manifest = json.loads(archive.read("duskmate-manifest.json").decode("utf-8"))
+        installed = _installed_addons()
+        affected = sorted(item.get("id") for item in archived_manifest.get("addons", [])
+                          if item.get("id") in installed)
+        for addon_id in affected:
             _set_addon_enabled(addon_id, False)
             disabled.append(addon_id)
         manifest = _extract_checked(archive_path)
         if keep_hardware:
             manifest["hardware_settings_kept"] = _restore_hardware_settings(guisettings, hardware)
-        _write_player_restore_marker(manifest)
+        _write_configuration_restore_marker(manifest, disabled)
         return manifest
     except Exception:
         for addon_id in disabled:
@@ -653,7 +658,7 @@ def restore_cloud(download_url, passphrase_b64, completion_url=None, operation_i
         _decrypt(encrypted, archive, passphrase)
         stage = "extract"
         app_configuration = _app_configuration(archive)
-        manifest = _restore_archive_with_stopped_players(archive, keep_hardware)
+        manifest = _restore_archive_with_stopped_addons(archive, keep_hardware)
         stage = "complete"
         cleanup_pending = False
         try:

@@ -224,7 +224,7 @@ def receive(operation_id, offer_b64, keep_hardware=True):
         archive = os.path.join(work, "transfer.zip")
         duskmate_cloud._decrypt(partial, archive, _shared(private, str(offer["public"])))
         app_configuration = duskmate_cloud._app_configuration(archive)
-        manifest = duskmate_cloud._restore_archive_with_stopped_players(archive, keep_hardware)
+        manifest = duskmate_cloud._restore_archive_with_stopped_addons(archive, keep_hardware)
         connection.sendall(b"\x06")
         status = {"state": "complete", "operation": "lan_receive", "operation_id": operation_id,
                   "manifest": manifest, "restart_required": True}
